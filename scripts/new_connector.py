@@ -75,7 +75,7 @@ def generate(
             continue
         target = destination / _fill(str(template.relative_to(source)), values)
         target.parent.mkdir(parents=True, exist_ok=True)
-        if template.suffix in {".py", ".toml", ".md", ".svg"}:
+        if template.suffix in {".py", ".toml", ".md", ".svg", ".html", ".js", ".css"}:
             target.write_text(_fill(template.read_text("utf-8"), values), "utf-8")
         else:
             shutil.copyfile(template, target)

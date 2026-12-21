@@ -48,6 +48,7 @@ _TAG_RE: Final = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _EDITION_RE: Final = re.compile(r"^[a-z0-9]+([_-][a-z0-9]+)*$")
 _SPDX_RE: Final = re.compile(r"^[A-Za-z0-9.+\-() ]+$")
 _ENTRYPOINT_RE: Final = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
+_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9]+([._-][a-z0-9]+)*$")
 # An SVG icon must not load anything: it is displayed by a UI that never goes online.
 _EXTERNAL_REF_RE: Final = re.compile(
     r"""(href|src)\s*=\s*["']\s*(https?:|//)|url\(\s*["']?\s*(https?:|//)|@import""",
@@ -120,6 +121,8 @@ class ApplicationSection:
     """The `[application]` table."""
 
     network_exits: tuple[NetworkExit, ...]
+    auto_update: tuple[str, ...] = ()
+    """Python packages Sediment keeps at their latest version on the box (e.g. `yt-dlp`)."""
 
 
 @dataclass(frozen=True)
@@ -489,9 +492,18 @@ def _parse_kind_tables(
     if kind is SourceKind.APPLICATION:
         table = reader.table(data, "application")
         if table is not None:
-            reader.unknown_keys(table, frozenset({"network_exits"}), "application.")
+            reader.unknown_keys(table, frozenset({"network_exits", "auto_update"}), "application.")
             exits = reader.enum_list(table, "network_exits", NetworkExit, "application.")
-            application = ApplicationSection(network_exits=exits)
+            auto_update = reader.string_list(
+                table,
+                "auto_update",
+                "application.",
+                required=False,
+                allow_empty=True,
+                pattern=_PACKAGE_NAME_RE,
+                pattern_hint="a Python package name such as yt-dlp",
+            )
+            application = ApplicationSection(network_exits=exits, auto_update=auto_update)
     elif kind is SourceKind.WIKI:
         table = reader.table(data, "wiki")
         if table is not None:

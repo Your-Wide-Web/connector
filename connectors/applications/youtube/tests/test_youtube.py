@@ -8,7 +8,12 @@ import yt_dlp
 
 from sediment_connector import MemoryArchive, StorageClass
 from sediment_connector_youtube import YouTubeConnector, video_id
-from sediment_connector_youtube.connector import download_params, real_youtube_dl
+from sediment_connector_youtube.extractor import (
+    SAVE_FORMAT_WITH_FFMPEG,
+    SAVE_FORMAT_WITHOUT_FFMPEG,
+    download_params,
+    real_youtube_dl,
+)
 
 VIDEO_ID = "dQw4w9WgXcQ"
 CANONICAL = f"https://www.youtube.com/watch?v={VIDEO_ID}"
@@ -131,6 +136,8 @@ def test_saves_video_metadata_and_thumbnail_then_commits() -> None:
     assert video.timestamp == "1978-02-10T23:06:40Z"
     assert video.metadata == {
         "title": "Never Gonna Give You Up",
+        "channel": "Rick Astley",
+        "duration": 213,
         "info": f"{CANONICAL}#info.json",
         "thumbnail": f"{CANONICAL}#thumbnail",
     }
@@ -178,6 +185,8 @@ def test_saves_without_thumbnail_when_none_was_written() -> None:
     assert set(archive.committed) == {CANONICAL, f"{CANONICAL}#info.json"}
     assert archive.committed[CANONICAL].metadata == {
         "title": "Never Gonna Give You Up",
+        "channel": "Rick Astley",
+        "duration": 213,
         "info": f"{CANONICAL}#info.json",
         "thumbnail": None,
     }
@@ -203,10 +212,11 @@ def test_fails_without_committing_when_yt_dlp_returns_nothing() -> None:
     assert archive.commits == 0
 
 
-def test_download_params_avoid_merging_playlists_and_caches(tmp_path: Path) -> None:
-    params = download_params(tmp_path)
+def test_download_params_avoid_playlists_caches_and_credentials(tmp_path: Path) -> None:
+    params = download_params(tmp_path, ffmpeg=False)
 
-    assert params["format"] == "b"
+    assert params["format"] == SAVE_FORMAT_WITHOUT_FFMPEG
+    assert "merge_output_format" not in params
     assert params["noplaylist"] is True
     assert params["cachedir"] is False
     assert params["outtmpl"] == {"default": f"{tmp_path}/%(id)s.%(ext)s"}
@@ -214,5 +224,13 @@ def test_download_params_avoid_merging_playlists_and_caches(tmp_path: Path) -> N
 
 
 def test_default_factory_builds_a_real_yt_dlp_instance(tmp_path: Path) -> None:
-    with real_youtube_dl(download_params(tmp_path)) as downloader:
+    with real_youtube_dl(download_params(tmp_path, ffmpeg=False)) as downloader:
         assert isinstance(downloader, yt_dlp.YoutubeDL)
+
+
+def test_download_params_merge_to_browser_friendly_mp4_with_ffmpeg(tmp_path: Path) -> None:
+    params = download_params(tmp_path, ffmpeg=True)
+
+    assert params["format"] == SAVE_FORMAT_WITH_FFMPEG
+    assert params["merge_output_format"] == "mp4"
+    assert "avc1" in str(params["format"])

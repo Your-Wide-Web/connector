@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>YouTube · Sediment</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="#/">YouTube</a>
+      <form class="search" id="search-form" role="search">
+        <input id="search-input" name="q" type="search" placeholder="Search videos" autocomplete="off" aria-label="Search videos" />
+        <button type="submit">Search</button>
+      </form>
+      <a class="back" href="/" title="Back to Sediment">Sediment</a>
+    </header>
+    <p class="banner" id="offline-banner" hidden>
+      The app is unreachable. You can still watch the videos you saved.
+    </p>
+    <main id="view" aria-live="polite"></main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

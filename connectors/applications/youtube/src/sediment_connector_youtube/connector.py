@@ -1,7 +1,19 @@
-"""Save a YouTube video by URL: the video file, its thumbnail and its public metadata.
+"""The YouTube application: search, watch, and save videos for offline viewing.
 
-yt-dlp does the extraction and download into a temporary directory; the files
-are then streamed into the archive. One saved video produces three entries:
+API served to the app's UI (Sediment forwards `/apps/youtube/api/...` here):
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/health` | status and tool versions |
+| `GET /api/search?q=` | search videos |
+| `GET /api/videos/{id}` | public details of a video |
+| `GET /api/videos/{id}/stream` | play a video live (proxied, range requests) |
+| `GET /api/videos/{id}/thumbnail` | thumbnail (proxied) |
+| `POST /api/videos/{id}/save` | save a video for offline viewing (background job) |
+| `GET /api/jobs` | save jobs and their progress |
+
+Saved videos are read back by the UI from Sediment (`/api/sources/youtube/...`),
+which works offline. One saved video produces three entries:
 
 | Key | Content | Storage class |
 | --- | --- | --- |
@@ -11,62 +23,47 @@ are then streamed into the archive. One saved video produces three entries:
 """
 
 import json
-import re
+import shutil
 import tempfile
+import threading
+import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
 from pathlib import Path
-from types import TracebackType
-from typing import Final, Protocol, Self
-from urllib.parse import parse_qs, urlsplit
+from typing import Final
 
 import yt_dlp
 
-from sediment_connector import ApplicationConnector, Archive, JSONValue, StorageClass
-
-WATCH_URL: Final = "https://www.youtube.com/watch?v={video_id}"
-"""Canonical URL of a video, used as its archive key. Drops tracking parameters like `si=`."""
-
-INFO_SUFFIX: Final = "#info.json"
-THUMBNAIL_SUFFIX: Final = "#thumbnail"
-
-_VIDEO_ID_RE: Final = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_WATCH_HOSTS: Final = frozenset(
-    {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+from sediment_connector import (
+    AppContext,
+    ApplicationConnector,
+    Archive,
+    Request,
+    Response,
+    Router,
+    StorageClass,
 )
-_PATH_PREFIXES: Final = ("/shorts/", "/embed/", "/live/")
-
-# Allowlist, not a denylist: yt-dlp's info dict also holds signed media URLs
-# that embed the requester's IP address, HTTP headers and cookies. Only these
-# public facts about the video are kept.
-PUBLIC_FIELDS: Final = (
-    "id",
-    "title",
-    "description",
-    "channel",
-    "channel_id",
-    "channel_url",
-    "uploader",
-    "uploader_id",
-    "uploader_url",
-    "upload_date",
-    "timestamp",
-    "duration",
-    "language",
-    "tags",
-    "categories",
-    "chapters",
-    "width",
-    "height",
-    "fps",
-    "ext",
-    "license",
-    "age_limit",
-    "live_status",
-    "view_count",
-    "like_count",
+from sediment_connector_youtube.extractor import (
+    Stream,
+    YoutubeDLFactory,
+    details,
+    download_params,
+    real_youtube_dl,
+    resolve_stream,
+    search,
+    yt_dlp_version,
 )
-_CHAPTER_FIELDS: Final = ("start_time", "end_time", "title")
+from sediment_connector_youtube.ids import (
+    INFO_SUFFIX,
+    THUMBNAIL_SUFFIX,
+    is_video_id,
+    video_id,
+    watch_url,
+)
+from sediment_connector_youtube.jobs import SaveQueue
+from sediment_connector_youtube.metadata import public_metadata, published_at
+from sediment_connector_youtube.upstream import Fetcher, ThumbnailCache, proxy, urllib_fetch
+
+MAX_QUERY_LENGTH: Final = 200
 
 _MIME_TYPES: Final = {
     ".mp4": "video/mp4",
@@ -80,100 +77,33 @@ _MIME_TYPES: Final = {
 }
 
 
-class YoutubeDL(Protocol):
-    """The part of `yt_dlp.YoutubeDL` this connector uses. Tests substitute a fake."""
-
-    def __enter__(self) -> Self: ...
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None: ...
-
-    def extract_info(self, url: str, download: bool = True) -> Mapping[str, object] | None:
-        """Resolve `url` and, if `download`, download it according to the params."""
-        ...
-
-
-type YoutubeDLFactory = Callable[[dict[str, object]], YoutubeDL]
-
-
-def real_youtube_dl(params: dict[str, object]) -> YoutubeDL:
-    """Create a real yt-dlp downloader."""
-    downloader: YoutubeDL = yt_dlp.YoutubeDL(params)
-    return downloader
-
-
-def video_id(url: str) -> str | None:
-    """The 11-character video id of a YouTube video URL, or `None` if it is not one."""
-    parts = urlsplit(url.strip())
-    if parts.scheme not in {"http", "https"}:
-        return None
-    host = (parts.hostname or "").lower()
-    candidate: str | None = None
-    if host == "youtu.be":
-        candidate = parts.path.strip("/").split("/")[0]
-    elif host in _WATCH_HOSTS:
-        if parts.path == "/watch":
-            candidate = parse_qs(parts.query).get("v", [""])[0]
-        elif parts.path.startswith(_PATH_PREFIXES):
-            candidate = parts.path.split("/")[2]
-    if candidate and _VIDEO_ID_RE.match(candidate):
-        return candidate
-    return None
-
-
-def download_params(workdir: Path) -> dict[str, object]:
-    """yt-dlp options: one file with audio and video, plus the thumbnail, into `workdir`."""
-    return {
-        # Best single file that already contains audio and video, so no ffmpeg
-        # merge is needed inside the microVM.
-        "format": "b",
-        "outtmpl": {"default": str(workdir / "%(id)s.%(ext)s")},
-        "writethumbnail": True,
-        "noplaylist": True,
-        # yt-dlp's cache lives in the user's home by default; keep nothing.
-        "cachedir": False,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-    }
-
-
-def public_metadata(info: Mapping[str, object], canonical_url: str) -> dict[str, JSONValue]:
-    """The allowlisted public facts of a yt-dlp info dict. See `PUBLIC_FIELDS`."""
-    metadata: dict[str, JSONValue] = {"webpage_url": canonical_url}
-    for field in PUBLIC_FIELDS:
-        value = info.get(field)
-        if field == "chapters":
-            chapters = _chapters(value)
-            if chapters:
-                metadata[field] = chapters
-        elif isinstance(value, str | int | float | bool):
-            metadata[field] = value
-        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
-            metadata[field] = list(value)
-    return metadata
-
-
-def published_at(info: Mapping[str, object]) -> datetime | None:
-    """Publication time from `timestamp` (epoch seconds), else `upload_date` (YYYYMMDD)."""
-    timestamp = info.get("timestamp")
-    if isinstance(timestamp, int | float) and not isinstance(timestamp, bool):
-        return datetime.fromtimestamp(timestamp, UTC)
-    upload_date = info.get("upload_date")
-    if isinstance(upload_date, str) and re.fullmatch(r"\d{8}", upload_date):
-        return datetime.strptime(upload_date, "%Y%m%d").replace(tzinfo=UTC)
-    return None
-
-
 class YouTubeConnector(ApplicationConnector):
-    """Saves YouTube videos by URL."""
+    """Search, watch and save YouTube videos."""
 
-    def __init__(self, youtube_dl: YoutubeDLFactory = real_youtube_dl) -> None:
+    def __init__(
+        self,
+        youtube_dl: YoutubeDLFactory = real_youtube_dl,
+        fetch: Fetcher = urllib_fetch,
+        *,
+        ffmpeg: bool | None = None,
+    ) -> None:
         self._youtube_dl = youtube_dl
+        self._fetch = fetch
+        self._ffmpeg = shutil.which("ffmpeg") is not None if ffmpeg is None else ffmpeg
+        self._thumbnails = ThumbnailCache(fetch)
+        self._streams: dict[str, Stream] = {}
+        self._lock = threading.Lock()
+        self._queue: SaveQueue | None = None
+        self._router = Router()
+        self._router.add("GET", "/api/health", self._health)
+        self._router.add("GET", "/api/search", self._search)
+        self._router.add("GET", "/api/videos/{id}", self._details)
+        self._router.add("GET", "/api/videos/{id}/stream", self._stream)
+        self._router.add("GET", "/api/videos/{id}/thumbnail", self._thumbnail)
+        self._router.add("POST", "/api/videos/{id}/save", self._save)
+        self._router.add("GET", "/api/jobs", self._jobs)
+
+    # -- ApplicationConnector ------------------------------------------------
 
     def accepts(self, url: str) -> bool:
         """Whether `url` is a YouTube video URL (watch, youtu.be, shorts, embed, live)."""
@@ -184,51 +114,168 @@ class YouTubeConnector(ApplicationConnector):
         found = video_id(url)
         if found is None:
             raise ValueError(f"not a YouTube video URL: {url!r}")
-        canonical = WATCH_URL.format(video_id=found)
+        self._save_video(found, archive, lambda _fraction: None)
 
+    def handle(self, request: Request, context: AppContext) -> Response:
+        """Answer the UI. See the module documentation for the routes."""
+        with self._lock:
+            if self._queue is None:
+                self._queue = SaveQueue(
+                    lambda video, progress: self._save_job(context, video, progress)
+                )
+        try:
+            return self._router.dispatch(request)
+        except yt_dlp.utils.DownloadError as error:
+            return Response.error(502, str(error).removeprefix("ERROR: "))
+        except OSError:
+            return Response.error(503, "cannot reach YouTube")
+        except LookupError as error:
+            return Response.error(404, str(error))
+
+    # -- Routes ----------------------------------------------------------------
+
+    def _health(self, _request: Request, _params: dict[str, str]) -> Response:
+        return Response.json(
+            {
+                "status": "ok",
+                "yt_dlp": yt_dlp_version(),
+                "ffmpeg": self._ffmpeg,
+                "deno": shutil.which("deno") is not None,
+            }
+        )
+
+    def _search(self, request: Request, _params: dict[str, str]) -> Response:
+        query = (request.param("q") or "").strip()
+        if not query:
+            return Response.error(400, "missing search query `q`")
+        if len(query) > MAX_QUERY_LENGTH:
+            return Response.error(400, f"search query longer than {MAX_QUERY_LENGTH} characters")
+        results = search(self._youtube_dl, query)
+        return Response.json({"results": [result.to_json() for result in results]})
+
+    def _details(self, _request: Request, params: dict[str, str]) -> Response:
+        video = params["id"]
+        if not is_video_id(video):
+            return Response.error(400, "invalid video id")
+        return Response.json(details(self._youtube_dl, video))
+
+    def _stream(self, request: Request, params: dict[str, str]) -> Response:
+        video = params["id"]
+        if not is_video_id(video):
+            return Response.error(400, "invalid video id")
+        stream = self._resolved_stream(video)
+        response = proxy(self._fetch, stream.url, stream.headers, request.headers.get("range"))
+        if response.status == 502:
+            # The URL may have expired early: resolve again once.
+            with self._lock:
+                self._streams.pop(video, None)
+            stream = self._resolved_stream(video)
+            response = proxy(self._fetch, stream.url, stream.headers, request.headers.get("range"))
+        return response
+
+    def _thumbnail(self, _request: Request, params: dict[str, str]) -> Response:
+        video = params["id"]
+        if not is_video_id(video):
+            return Response.error(400, "invalid video id")
+        return self._thumbnails.get(video)
+
+    def _save(self, _request: Request, params: dict[str, str]) -> Response:
+        video = params["id"]
+        if not is_video_id(video):
+            return Response.error(400, "invalid video id")
+        assert self._queue is not None  # created by handle()
+        return Response.json(self._queue.submit(video).to_json(), status=202)
+
+    def _jobs(self, _request: Request, _params: dict[str, str]) -> Response:
+        assert self._queue is not None  # created by handle()
+        return Response.json({"jobs": self._queue.snapshot()})
+
+    # -- Helpers ---------------------------------------------------------------
+
+    def wait_for_saves(self, timeout: float | None = None) -> None:
+        """Block until queued saves have finished (for tests)."""
+        if self._queue is not None:
+            self._queue.wait_idle(timeout)
+
+    def _resolved_stream(self, video: str) -> Stream:
+        with self._lock:
+            cached = self._streams.get(video)
+        if cached is not None and cached.expires_at > time.time():
+            return cached
+        stream = resolve_stream(self._youtube_dl, video)
+        with self._lock:
+            self._streams[video] = stream
+        return stream
+
+    def _save_job(self, context: AppContext, video: str, progress: Callable[[float], None]) -> None:
+        with context.save_job() as archive:
+            self._save_video(video, archive, progress)
+
+    def _save_video(self, video: str, archive: Archive, progress: Callable[[float], None]) -> None:
+        canonical = watch_url(video)
         with tempfile.TemporaryDirectory(prefix="sediment-youtube-") as tmp:
-            with self._youtube_dl(download_params(Path(tmp))) as downloader:
+            params = download_params(Path(tmp), ffmpeg=self._ffmpeg)
+            params["progress_hooks"] = [_progress_hook(progress)]
+            with self._youtube_dl(params) as downloader:
                 info = downloader.extract_info(canonical, download=True)
             if not info:
                 raise RuntimeError(f"yt-dlp returned no information for {canonical}")
+            _archive_download(archive, info, canonical)
+        archive.commit()
 
-            video = _downloaded_file(info)
-            thumbnail = _thumbnail_file(info)
-            timestamp = published_at(info)
-            info_key = canonical + INFO_SUFFIX
-            thumbnail_key = canonical + THUMBNAIL_SUFFIX if thumbnail else None
 
-            metadata = public_metadata(info, canonical)
+def _archive_download(archive: Archive, info: Mapping[str, object], canonical: str) -> None:
+    video = _downloaded_file(info)
+    thumbnail = _thumbnail_file(info)
+    timestamp = published_at(info)
+    info_key = canonical + INFO_SUFFIX
+    thumbnail_key = canonical + THUMBNAIL_SUFFIX if thumbnail else None
+
+    metadata = public_metadata(info, canonical)
+    archive.put(
+        info_key,
+        json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"),
+        mime="application/json",
+        storage_class=StorageClass.TEXT,
+        timestamp=timestamp,
+    )
+    if thumbnail is not None and thumbnail_key is not None:
+        with thumbnail.open("rb") as stream:
             archive.put(
-                info_key,
-                json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"),
-                mime="application/json",
-                storage_class=StorageClass.TEXT,
+                thumbnail_key,
+                stream,
+                mime=_mime_type(thumbnail),
+                storage_class=StorageClass.MEDIA,
                 timestamp=timestamp,
             )
-            if thumbnail is not None and thumbnail_key is not None:
-                with thumbnail.open("rb") as stream:
-                    archive.put(
-                        thumbnail_key,
-                        stream,
-                        mime=_mime_type(thumbnail),
-                        storage_class=StorageClass.MEDIA,
-                        timestamp=timestamp,
-                    )
-            with video.open("rb") as stream:
-                archive.put(
-                    canonical,
-                    stream,
-                    mime=_mime_type(video),
-                    storage_class=StorageClass.RAW_SEEKABLE,
-                    timestamp=timestamp,
-                    metadata={
-                        "title": metadata.get("title"),
-                        "info": info_key,
-                        "thumbnail": thumbnail_key,
-                    },
-                )
-        archive.commit()
+    with video.open("rb") as stream:
+        archive.put(
+            canonical,
+            stream,
+            mime=_mime_type(video),
+            storage_class=StorageClass.RAW_SEEKABLE,
+            timestamp=timestamp,
+            metadata={
+                "title": metadata.get("title"),
+                "channel": metadata.get("channel"),
+                "duration": metadata.get("duration"),
+                "info": info_key,
+                "thumbnail": thumbnail_key,
+            },
+        )
+
+
+def _progress_hook(progress: Callable[[float], None]) -> Callable[[dict[str, object]], None]:
+    def hook(status: dict[str, object]) -> None:
+        if status.get("status") != "downloading":
+            return
+        done = status.get("downloaded_bytes")
+        total = status.get("total_bytes") or status.get("total_bytes_estimate")
+        if isinstance(done, int | float) and isinstance(total, int | float) and total > 0:
+            # Video and audio download one after the other: keep below 1 until saved.
+            progress(min(0.99, done / total))
+
+    return hook
 
 
 def _downloaded_file(info: Mapping[str, object]) -> Path:
@@ -251,22 +298,6 @@ def _thumbnail_file(info: Mapping[str, object]) -> Path | None:
             if isinstance(path, str) and Path(path).is_file():
                 return Path(path)
     return None
-
-
-def _chapters(value: object) -> list[JSONValue]:
-    if not isinstance(value, list):
-        return []
-    chapters: list[JSONValue] = []
-    for chapter in value:
-        if isinstance(chapter, Mapping):
-            chapters.append(
-                {
-                    field: chapter[field]
-                    for field in _CHAPTER_FIELDS
-                    if isinstance(chapter.get(field), str | int | float)
-                }
-            )
-    return chapters
 
 
 def _mime_type(path: Path) -> str:

@@ -1,5 +1,9 @@
 # __NAME__ application UI
 
-This folder will hold the application's custom user interface. It is served
-from the application's own microVM, not by Sediment's main UI. Not
-implemented yet: see docs/concepts.md.
+The application's own user interface: plain HTML, CSS and JavaScript (no build
+step). Sediment serves this folder at `/apps/<id>/` and forwards
+`/apps/<id>/api/...` to the connector's `handle` method, so the UI calls its
+API with relative URLs (`fetch('api/...')`). Saved items are read from
+Sediment at `/api/sources/<id>/...`, which also works offline.
+
+Develop with `just app-dev <id>`. See docs/applications.md.

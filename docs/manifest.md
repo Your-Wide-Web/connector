@@ -75,7 +75,8 @@ Exactly one is required: the one matching `kind`. The other two are errors.
 
 | Field | Type | Rules |
 | --- | --- | --- |
-| `network_exits` | list of strings | Network exits the application supports, among `local`, `vpn`, `proxy`. Non-empty. The user picks one per application; Sediment routes the microVM's traffic accordingly. |
+| `network_exits` | list of strings | Network exits the application supports, among `local`, `vpn`, `proxy`. Non-empty. The user picks one per application; Sediment routes the sandbox's traffic accordingly. |
+| `auto_update` | list of strings | Optional. Python packages (dependencies of the connector) that Sediment keeps at their latest version on the box, e.g. `["yt-dlp"]`: at app start and daily, inside the app's sandbox, with rollback if the new version fails to import. Use it only for packages that must track a fast-moving site. |
 
 ### `[wiki]`
 

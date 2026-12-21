@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Final
 from urllib.parse import urlsplit
 
+from sediment_connector.app import AppContext, Request, Response
 from sediment_connector.archive import Archive
 from sediment_connector.kinds import SourceKind
 
@@ -27,10 +28,11 @@ class Connector(ABC):
 
 
 class ApplicationConnector(Connector):
-    """An application (YouTube, Twitch...): saves items the user picks, by URL.
+    """An application (YouTube, Twitch...): a web app with its own UI that saves items.
 
-    The application's own UI (in the connector's `ui/` folder) and its user
-    database are outside this contract; this class only covers saving content.
+    Sediment serves the connector's `ui/` folder and forwards the UI's calls to
+    `/apps/<id>/api/...` to `handle`. Saving by URL (`save_item`) is also
+    available to Sediment directly. See docs/applications.md.
     """
 
     kind = SourceKind.APPLICATION
@@ -45,6 +47,15 @@ class ApplicationConnector(Connector):
 
         Raises:
             ValueError: If `accepts(url)` is false.
+        """
+
+    @abstractmethod
+    def handle(self, request: Request, context: AppContext) -> Response:
+        """Answer one request of the app's UI. `request.path` starts with `/api/`.
+
+        Called from several threads at once: keep shared state thread-safe.
+        Use `context.save_job()` to save items and `context.data_dir` for the
+        app's private files.
         """
 
 

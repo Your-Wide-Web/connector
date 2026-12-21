@@ -105,6 +105,16 @@ def _check_pyproject(path: Path, manifest: Manifest) -> list[Issue]:
     names = {re.split(r"[\s<>=!~;\[(]", str(dep), maxsplit=1)[0] for dep in dependencies}
     if SDK_PROJECT not in names:
         issues.append(Issue(path, "project.dependencies", f"must include {SDK_PROJECT!r}"))
+    auto_update = manifest.application.auto_update if manifest.application else ()
+    for package in auto_update:
+        if package not in names:
+            issues.append(
+                Issue(
+                    manifest.path,
+                    "application.auto_update",
+                    f"{package!r} is not a dependency in pyproject.toml",
+                )
+            )
     return issues
 
 

@@ -3,7 +3,7 @@ id = "youtube"
 name = "YouTube"
 kind = "application"
 version = "0.1.0"
-summary = "Save YouTube videos with their thumbnail and public metadata, to watch offline."
+summary = "Search and watch YouTube privately, and save videos to watch them offline."
 description = "README.md"
 authors = ["Sediment contributors"]
 license = "TODO"
@@ -23,3 +23,5 @@ domains = ["youtube.com", "*.youtube.com", "youtu.be", "*.googlevideo.com", "*.y
 
 [application]
 network_exits = ["local", "vpn", "proxy"]
+# YouTube changes often: Sediment keeps these at their latest version.
+auto_update = ["yt-dlp", "yt-dlp-ejs"]

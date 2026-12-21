@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>__NAME__</title>
+  </head>
+  <body>
+    <h1>__NAME__</h1>
+    <p id="status">Checking…</p>
+    <script type="module">
+      // Relative URL: Sediment serves this page at /apps/<id>/ and forwards
+      // /apps/<id>/api/... to the connector.
+      const status = document.getElementById('status');
+      try {
+        const response = await fetch('api/health');
+        status.textContent = response.ok ? 'Ready.' : `Error ${response.status}`;
+      } catch {
+        status.textContent = 'The application is not running.';
+      }
+    </script>
+  </body>
+</html>

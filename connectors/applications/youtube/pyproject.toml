@@ -8,6 +8,8 @@ dependencies = [
     "sediment-connector",
     # Extraction and download. YouTube changes often; yt-dlp keeps up.
     "yt-dlp>=2025.1.1",
+    # JavaScript challenge solvers yt-dlp needs for YouTube (run by deno).
+    "yt-dlp-ejs",
 ]
 
 [tool.uv.sources]

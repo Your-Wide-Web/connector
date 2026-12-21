@@ -13,7 +13,7 @@ A **connector** is the Python code that fetches one kind of content from one
 source. Connectors live in this repository, one folder each. A connector only
 fetches and writes content through the [archive API](archive.md). Everything
 about *running* connectors is implemented in Sediment, not here: sandboxing,
-Firecracker microVMs, network exits, scheduling, and ingestion into
+gVisor sandboxes, network exits, scheduling, and ingestion into
 `.sediment` files.
 
 ## Source
@@ -35,7 +35,7 @@ configuration. Only the source's public content and public metadata.
 | --- | --- | --- | --- |
 | Examples | YouTube, Twitch, Dailymotion | Wikipedia, Wiktionary, other wikis | any site |
 | UI | fully custom, built by the connector | none: Sediment's main UI | none: Sediment's main UI |
-| Where it runs | its own Firecracker microVM | decided by Sediment | decided by Sediment |
+| Where it runs | its own gVisor sandbox | decided by Sediment | decided by Sediment |
 | Content comes from | items the user saves | official dumps | crawling within a scope |
 | `.sediment` files | one per application (saved content only) | one per wiki edition | one per site |
 | Connector instances | one per application | one per wiki | one generic connector, instantiated per site |
@@ -47,7 +47,7 @@ configuration. Only the source's public content and public metadata.
 A real application built entirely by its connector, with a fully custom UI
 (in the connector's `ui/` folder). Examples: YouTube, Twitch, Dailymotion.
 
-- Each application runs in its own **Firecracker microVM** with its own
+- Each application runs in its own **gVisor sandbox** with its own
   **network exit**, chosen by the user: `local` (the home connection), `vpn`
   or `proxy`. The manifest lists the exits the application supports.
 - The user can **save items** (a video, a stream). Online, the app shows the

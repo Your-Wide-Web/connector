@@ -7,7 +7,7 @@ class SourceKind(StrEnum):
     """The three kinds of sources. See docs/concepts.md."""
 
     APPLICATION = "application"
-    """A full application with its own UI, running in its own microVM (e.g. YouTube)."""
+    """A full application with its own UI, running in its own sandbox (e.g. YouTube)."""
 
     WIKI = "wiki"
     """A wiki imported from its official dumps, shown in Sediment's main UI (e.g. Wikipedia)."""

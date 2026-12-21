@@ -1,10 +1,22 @@
 # YouTube application UI
 
-This folder will hold the YouTube application's custom user interface: browse,
-search and watch videos, and save them for offline use.
+Plain HTML, CSS and JavaScript modules, no build step. Sediment serves this
+folder at `/apps/youtube/`; the UI calls the connector's API with relative URLs
+(`api/...`, see `connector.py`) and reads saved videos from Sediment
+(`/api/sources/youtube/...`), which keeps working offline.
 
-It is not implemented yet. When it is, it will be served from the
-application's own Firecracker microVM (with the network exit the user picked:
-local, VPN or proxy), not by Sediment's main UI. The app's user data
-(accounts, history, likes, subscriptions) will live in the app's own SQLite
-database, never in the `.sediment` file. See docs/concepts.md.
+| File | Role |
+| --- | --- |
+| `index.html`, `app.css` | page shell and styles (light and dark) |
+| `app.js` | routes (`#/`, `#/search?q=`, `#/watch/<id>`) and views |
+| `lib/api.js` | calls to the app API and to Sediment's library |
+| `lib/dom.js` | DOM helpers; text never goes through `innerHTML` |
+| `lib/format.js` | durations and view counts |
+
+The browser never contacts YouTube: thumbnails and streams are proxied by the
+app, so they use the app's network exit. User data (history, subscriptions)
+will live in the app's own database (`/data`), never in the `.sediment` file.
+
+Develop with `just app-dev youtube` (uses the network), then open
+http://127.0.0.1:8765/. The saved-videos library is only available inside
+Sediment.
