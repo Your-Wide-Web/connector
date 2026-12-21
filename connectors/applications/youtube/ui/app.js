@@ -14,6 +14,8 @@ const searchInput = document.getElementById('search-input');
 const POLL_MS = 1000;
 /** How long to wait for Sediment to ingest a finished save, in milliseconds. */
 const INGEST_WAIT_MS = 60_000;
+/** How often to retry the health check while the app is unreachable, in milliseconds. */
+const HEALTH_RETRY_MS = 3000;
 
 let stopPolling = () => {};
 
@@ -29,12 +31,15 @@ window.addEventListener('hashchange', route);
 checkHealth();
 route();
 
+// The app may be unreachable for a moment (starting, restarting after an
+// update): keep checking until it answers, so the banner does not stick.
 async function checkHealth() {
   try {
     await app.health();
     banner.hidden = true;
   } catch {
     banner.hidden = false;
+    setTimeout(checkHealth, HEALTH_RETRY_MS);
   }
 }
 
