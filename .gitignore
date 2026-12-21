@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Connector staging directories produced while experimenting locally
+/staging/
+
+# Editor files
+.DS_Store
+*.swp
+.idea/
+.vscode/
