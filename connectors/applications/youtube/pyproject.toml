@@ -1,0 +1,18 @@
+[project]
+name = "sediment-connector-youtube"
+# Must equal `version` in manifest.toml (checked by `just validate`).
+version = "0.1.0"
+description = "Sediment application connector for YouTube."
+requires-python = ">=3.13"
+dependencies = [
+    "sediment-connector",
+    # Extraction and download. YouTube changes often; yt-dlp keeps up.
+    "yt-dlp>=2025.1.1",
+]
+
+[tool.uv.sources]
+sediment-connector = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.9.30,<0.10"]
+build-backend = "uv_build"

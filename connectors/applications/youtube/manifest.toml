@@ -1,0 +1,25 @@
+# Connector manifest. Every field is documented in docs/manifest.md.
+id = "youtube"
+name = "YouTube"
+kind = "application"
+version = "0.1.0"
+summary = "Save YouTube videos with their thumbnail and public metadata, to watch offline."
+description = "README.md"
+authors = ["Sediment contributors"]
+license = "TODO"
+homepage = "https://www.youtube.com"
+repository = "https://github.com/Your-Wide-Web/connector"
+icon = "icon.svg"
+entrypoint = "sediment_connector_youtube:YouTubeConnector"
+categories = ["video"]
+tags = ["video", "yt-dlp"]
+languages = ["mul"]
+min_sediment_version = "0.1.0"
+storage_classes = ["text", "media", "raw-seekable"]
+
+[network]
+# Hosts yt-dlp contacts to resolve and download a video (best effort list).
+domains = ["youtube.com", "*.youtube.com", "youtu.be", "*.googlevideo.com", "*.ytimg.com"]
+
+[application]
+network_exits = ["local", "vpn", "proxy"]
