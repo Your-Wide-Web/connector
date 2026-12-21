@@ -175,6 +175,25 @@ To ingest a staging directory, Sediment must:
 What happens to a staging directory after ingestion (deleted, truncated,
 reused) is Sediment's decision.
 
+### Outbox (applications)
+
+Applications save through `AppContext.save_job()`, which uses one staging
+directory per job inside the app's staging directory:
+
+```
+<staging>/
+├── work/<job>/      a job being written (Sediment never reads it)
+└── outbox/<job>/    a finished job, ready for ingestion
+```
+
+- `<job>` is `<20-digit nanosecond timestamp>-<8 hex digits>`, so names sort
+  in creation order.
+- A job moves from `work/` to `outbox/` with one `rename`, after its archive
+  is closed: Sediment only ever sees complete directories.
+- Sediment ingests `outbox/` directories in name order and deletes each one
+  once its content is durable in the `.sediment` file. Directories left in
+  `work/` by a crash are deleted by Sediment before the app starts.
+
 ### Versioning
 
 The version only changes when a reader of the previous version would

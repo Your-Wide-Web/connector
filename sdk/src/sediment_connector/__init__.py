@@ -5,6 +5,7 @@ the vocabulary, docs/manifest.md for `manifest.toml` and docs/archive.md for
 the save system.
 """
 
+from sediment_connector.app import AppContext, Request, Response, Router
 from sediment_connector.archive import (
     Archive,
     ArchiveError,
@@ -38,6 +39,7 @@ from sediment_connector.manifest import (
 
 __all__ = [
     "SCOPE_PLACEHOLDER",
+    "AppContext",
     "ApplicationConnector",
     "Archive",
     "ArchiveError",
@@ -52,6 +54,9 @@ __all__ = [
     "MemoryArchive",
     "MemoryEntry",
     "NetworkExit",
+    "Request",
+    "Response",
+    "Router",
     "Severity",
     "SourceKind",
     "StagingArchive",
