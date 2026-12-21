@@ -10,7 +10,7 @@ appliance that keeps a living, searchable, local copy of the parts of the web
 a user cares about. This repository holds its **connectors**: the Python code
 that fetches each source (YouTube, Wikipedia, any website...), plus a small
 SDK (`sediment_connector`) they all use. Running connectors (sandboxing,
-Firecracker microVMs, network exits, ingestion into `.sediment` files) is
+gVisor sandboxes, network exits, ingestion into `.sediment` files) is
 implemented in Sediment, not here. Status: early skeleton.
 
 The main goal of this repository: **be simple and clear enough that outside
@@ -37,16 +37,17 @@ three kinds, `.sediment`, storage classes).
 
 | Path | Owns |
 | --- | --- |
-| `sdk/src/sediment_connector/` | The SDK: `kinds` (enums), `manifest` (model + validator), `connector` (the three base classes, `Edition`, `WebsiteConfig`), `archive` (`Archive`, `StagingArchive`, `MemoryArchive`), `entrypoint`. Standard library only. |
+| `sdk/src/sediment_connector/` | The SDK: `kinds` (enums), `manifest` (model + validator), `connector` (the three base classes, `Edition`, `WebsiteConfig`), `archive` (`Archive`, `StagingArchive`, `MemoryArchive`), `app` (`Request`, `Response`, `Router`, `AppContext`, save jobs), `serve` (runs an application on a Unix socket, or `--dev` on TCP), `entrypoint`. Standard library only. |
 | `sdk/tests/` | SDK tests. |
-| `connectors/applications/<id>/` | Application connectors (custom UI in `ui/`, own microVM). Reference: `youtube`. |
+| `connectors/applications/<id>/` | Application connectors (custom UI in `ui/`, API in `handle`, own sandbox). Reference: `youtube`. See docs/applications.md. |
 | `connectors/wikis/<id>/` | Wiki connectors (official dumps, no UI). Reference: `wikipedia`. |
 | `connectors/websites/<id>/` | Website connectors. `website` is the generic one, instantiated per site. |
 | `templates/<kind>/` | What `just new` copies. Contains placeholder tokens; not linted until generated. |
-| `scripts/` | `validate_connectors.py` (`just validate`), `new_connector.py` (`just new`). |
+| `scripts/` | `validate_connectors.py` (`just validate`), `new_connector.py` (`just new`), `export_bundle.py` (`just bundle`: what Sediment embeds), `auto_update_packages.py` (`just upgrade-auto`). |
+| `.github/workflows/` | `update-auto-packages.yml`: daily upgrade of `auto_update` packages (yt-dlp), committed only if `just check` passes. The only CI. |
 | `tests/` | Repository-level tests: network guard, validator, generator. |
 | `conftest.py` | Blocks network access in every test. |
-| `docs/` | `concepts.md`, `manifest.md` (every field), `archive.md` (Archive API, staging layout v0), `architecture.md` (decisions, dependencies). |
+| `docs/` | `concepts.md`, `manifest.md` (every field), `archive.md` (Archive API, staging layout v0, outbox), `applications.md` (writing an application: API, context, sandbox, UI), `architecture.md` (decisions, dependencies). |
 | `shell.nix` | Pinned toolchain (same nixpkgs as the sediment repo). |
 
 Every connector folder has exactly this shape:
@@ -59,7 +60,7 @@ Every connector folder has exactly this shape:
 ├── pyproject.toml    project sediment-connector-<id>, its own dependencies
 ├── src/sediment_connector_<id>/   __init__.py (exports the class), connector.py, py.typed
 ├── tests/test_<id>.py             offline tests
-└── ui/README.md      applications only: where the app's UI will live
+└── ui/             applications only: the app's UI (index.html, app.js...), served by Sediment
 ```
 
 ## Commands
@@ -79,6 +80,9 @@ nix-shell            # Python 3.13, uv, ruff, just
 | `just test` | Runs every test, offline. |
 | `just check` | lint, validate, test, in that order. |
 | `just new <kind> <id>` | Creates `connectors/<kind>s/<id>/` from the template, formats it, updates `uv.lock`. |
+| `just app-dev <id>` | Runs an application with its UI on http://127.0.0.1:8765/ (uses the network). |
+| `just bundle <dir>` | Exports the connector bundle Sediment embeds. |
+| `just upgrade-auto` | Upgrades `auto_update` packages in `uv.lock` (uses the network). |
 
 **`just check` must pass before any task is considered done.** Do not report a
 task as complete if it fails, and do not skip parts of it.
@@ -143,7 +147,8 @@ Faster loops: `uv run --no-sync pytest connectors/wikis/wikipedia`,
   depends on them.
 - Changing a connector base class contract or the manifest schema.
 - Defining the website scope format (the maintainer will specify it).
-- Adding runtime or sandbox code (it belongs in Sediment), CI, packaging or
+- Adding runtime or sandbox code (it belongs in Sediment; `serve.py` only
+  speaks HTTP on the socket Sediment gives), other CI workflows, packaging or
   release tooling.
 - Adding a dependency to the SDK, or a large or native one to a connector.
 - Bumping the pinned nixpkgs revision (keep it equal to the sediment repo's).

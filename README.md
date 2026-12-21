@@ -15,7 +15,7 @@ API) and three reference connectors exist:
 | [Wikipedia](connectors/wikis/wikipedia) | wiki | imports en, fr, de from the official dumps |
 | [Website](connectors/websites/website) | website | configuration only; crawling not implemented yet |
 
-Running connectors (sandboxes, microVMs, ingestion into `.sediment` files) is
+Running connectors (gVisor sandboxes, ingestion into `.sediment` files) is
 Sediment's job and is not part of this repository.
 
 ## Development environment

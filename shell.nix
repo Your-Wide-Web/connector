@@ -27,6 +27,11 @@ pkgs.mkShell {
     pkgs.ruff
     # Task runner
     pkgs.just
+    # Tools applications rely on at runtime, the same ones Sediment puts in
+    # their sandbox: deno runs yt-dlp's YouTube challenge solvers, ffmpeg
+    # merges separate video and audio streams.
+    pkgs.deno
+    pkgs.ffmpeg-headless
   ];
 
   # uv must use the Python above and never download one of its own.

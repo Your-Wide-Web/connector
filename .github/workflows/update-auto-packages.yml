@@ -1,0 +1,46 @@
+# Keep fast-moving dependencies (yt-dlp and friends, listed in each
+# application's `auto_update`) at their latest version: upgrade them daily,
+# run the full check, and commit only if it passes.
+#
+# Sediment also upgrades these packages on the box between releases; this
+# workflow makes sure each release bundles a recent, tested version.
+name: Update auto-updated packages
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-auto-packages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Upgrade
+        run: nix-shell --run 'just upgrade-auto'
+
+      - name: Check
+        run: nix-shell --run 'just check'
+
+      - name: Commit and push
+        run: |
+          if git diff --quiet -- uv.lock; then
+            echo "Already up to date."
+            exit 0
+          fi
+          changes=$(git diff -U0 -- uv.lock | grep -E '^\+(name|version) = ' | sed 's/^+//' | paste -sd' ' -)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build(deps): upgrade auto-updated packages" -m "$changes" -- uv.lock
+          git push

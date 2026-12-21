@@ -42,6 +42,19 @@ new kind id: sync
     uv lock
     uv sync --all-packages --locked
 
+# Run an application connector for UI development: its UI and API on http://127.0.0.1:8765/. Uses the network.
+app-dev id port="8765": sync
+    uv run --no-sync python -m sediment_connector.serve connectors/applications/{{ id }}/manifest.toml --dev 127.0.0.1:{{ port }}
+
+# Export every connector as the bundle Sediment embeds (catalog.json + one folder per connector).
+bundle out: sync
+    uv run --no-sync python -m scripts.export_bundle {{ out }}
+
+# Upgrade, in uv.lock, the packages connectors list in `auto_update` (yt-dlp...). Uses the network.
+upgrade-auto: sync
+    uv lock $(uv run --no-sync python -m scripts.auto_update_packages | sed 's/^/--upgrade-package /')
+    uv sync --all-packages --locked
+
 # Fail early with a clear message outside nix-shell.
 _nix:
     #!/usr/bin/env bash
