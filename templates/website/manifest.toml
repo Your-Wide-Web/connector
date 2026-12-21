@@ -1,0 +1,32 @@
+# Connector manifest. Every field is documented in docs/manifest.md.
+# Replace every TODO and example value; `just validate` warns about leftovers.
+#
+# Most sites need no connector of their own: the generic connector in
+# connectors/websites/website copies any site. Use this template only for a
+# site that needs dedicated handling.
+id = "__ID__"
+name = "__NAME__"
+kind = "website"
+version = "0.1.0"
+summary = "TODO: one line shown in the marketplace."
+description = "README.md"
+authors = ["TODO: your name or handle"]
+license = "TODO"
+homepage = "https://example.org"
+repository = "https://github.com/Your-Wide-Web/connector"
+icon = "icon.svg"
+entrypoint = "__PACKAGE__:__CLASS__Connector"
+categories = ["general"]
+tags = []
+languages = ["mul"]
+min_sediment_version = "0.1.0"
+storage_classes = ["text", "media"]
+
+[network]
+# Every domain the connector contacts. Must include the host of website.url.
+domains = ["example.org"]
+
+[website]
+# Must equal SITE_URL in src/__PACKAGE__/connector.py.
+url = "https://example.org/"
+scope = "to-be-defined"

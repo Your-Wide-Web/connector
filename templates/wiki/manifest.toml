@@ -1,0 +1,27 @@
+# Connector manifest. Every field is documented in docs/manifest.md.
+# Replace every TODO and example value; `just validate` warns about leftovers.
+id = "__ID__"
+name = "__NAME__"
+kind = "wiki"
+version = "0.1.0"
+summary = "TODO: one line shown in the marketplace."
+description = "README.md"
+authors = ["TODO: your name or handle"]
+license = "TODO"
+homepage = "https://example.org"
+repository = "https://github.com/Your-Wide-Web/connector"
+icon = "icon.svg"
+entrypoint = "__PACKAGE__:__CLASS__Connector"
+categories = ["reference"]
+tags = []
+languages = ["en"]
+min_sediment_version = "0.1.0"
+storage_classes = ["text"]
+
+[network]
+# Every domain the connector contacts (where the dumps are). Shown to the user.
+domains = ["example.org"]
+
+[wiki]
+# Must match EDITIONS in src/__PACKAGE__/connector.py, or be "dynamic".
+editions = ["en"]
