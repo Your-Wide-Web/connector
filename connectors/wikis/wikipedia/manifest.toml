@@ -1,0 +1,25 @@
+# Connector manifest. Every field is documented in docs/manifest.md.
+id = "wikipedia"
+name = "Wikipedia"
+kind = "wiki"
+version = "0.1.0"
+summary = "The free encyclopedia, imported from the official Wikimedia dumps."
+description = "README.md"
+authors = ["Sediment contributors"]
+license = "TODO"
+homepage = "https://www.wikipedia.org"
+repository = "https://github.com/Your-Wide-Web/connector"
+icon = "icon.svg"
+entrypoint = "sediment_connector_wikipedia:WikipediaConnector"
+categories = ["encyclopedia", "reference"]
+tags = ["wikimedia", "dumps"]
+languages = ["en", "fr", "de"]
+min_sediment_version = "0.1.0"
+storage_classes = ["text"]
+
+[network]
+domains = ["dumps.wikimedia.org"]
+
+[wiki]
+# Must match EDITIONS in src/sediment_connector_wikipedia/editions.py.
+editions = ["en", "fr", "de"]

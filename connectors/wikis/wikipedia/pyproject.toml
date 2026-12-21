@@ -1,0 +1,15 @@
+[project]
+name = "sediment-connector-wikipedia"
+# Must equal `version` in manifest.toml (checked by `just validate`).
+version = "0.1.0"
+description = "Sediment wiki connector for Wikipedia (official Wikimedia dumps)."
+requires-python = ">=3.13"
+# Standard library only: urllib for HTTP, bz2 and xml.etree for the dump.
+dependencies = ["sediment-connector"]
+
+[tool.uv.sources]
+sediment-connector = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.9.30,<0.10"]
+build-backend = "uv_build"

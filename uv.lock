@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "sediment-connector",
+    "sediment-connector-wikipedia",
     "sediment-connector-youtube",
     "sediment-connectors",
 ]
@@ -297,6 +298,17 @@ wheels = [
 name = "sediment-connector"
 version = "0.1.0"
 source = { editable = "sdk" }
+
+[[package]]
+name = "sediment-connector-wikipedia"
+version = "0.1.0"
+source = { editable = "connectors/wikis/wikipedia" }
+dependencies = [
+    { name = "sediment-connector" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "sediment-connector", editable = "sdk" }]
 
 [[package]]
 name = "sediment-connector-youtube"
