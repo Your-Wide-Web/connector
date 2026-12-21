@@ -28,10 +28,10 @@ class StorageClass(StrEnum):
     """Textual content (HTML, wikitext, JSON): compressed and full-text indexed."""
 
     MEDIA = "media"
-    """Small binary content (images, audio): stored as-is, read whole."""
+    """Already-compressed binaries (images, fonts, archives): stored as-is, read whole."""
 
     RAW_SEEKABLE = "raw-seekable"
-    """Large binary content (video): stored uncompressed so it can be read by byte range."""
+    """Video and audio: stored uncompressed in aligned blocks, read by byte range."""
 
 
 class NetworkExit(StrEnum):

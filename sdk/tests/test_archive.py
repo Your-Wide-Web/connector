@@ -16,7 +16,10 @@ from sediment_connector import ArchiveError, MemoryArchive, StorageClass, infer_
         ("image/svg+xml", StorageClass.TEXT),
         ("video/mp4", StorageClass.RAW_SEEKABLE),
         ("image/jpeg", StorageClass.MEDIA),
-        ("audio/ogg", StorageClass.MEDIA),
+        ("audio/ogg", StorageClass.RAW_SEEKABLE),
+        ("font/woff2", StorageClass.MEDIA),
+        ("application/zip", StorageClass.MEDIA),
+        ("application/x-unknown", StorageClass.TEXT),
         ("application/octet-stream", StorageClass.MEDIA),
     ],
 )

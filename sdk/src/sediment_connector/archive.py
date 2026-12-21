@@ -40,7 +40,22 @@ _CHUNK_SIZE: Final = 1024 * 1024
 _MIME_RE: Final = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*(\s*;.*)?$"
 )
-_TEXT_MIME_TYPES: Final = frozenset({"application/json", "application/xml", "image/svg+xml"})
+# Must match `is_compressed_application` in sediment-format (docs/format.md §6.1).
+_COMPRESSED_APPLICATION_SUBTYPES: Final = frozenset(
+    {
+        "zip",
+        "gzip",
+        "x-gzip",
+        "zstd",
+        "x-xz",
+        "x-bzip2",
+        "x-7z-compressed",
+        "pdf",
+        "octet-stream",
+        "wasm",
+        "x-sediment",
+    }
+)
 
 
 class BinaryReader(Protocol):
@@ -109,15 +124,23 @@ class Archive(Protocol):
 
 
 def infer_storage_class(mime: str) -> StorageClass:
-    """Default storage class for a media type: video is seekable, text is text, the rest media."""
+    """Default storage class for a media type.
+
+    Mirrors `StorageClass::for_mime` in the sediment repository
+    (docs/format.md §6.1); keep both in sync. Video and audio are seekable,
+    already-compressed binaries (images, fonts, archives) are media, and
+    everything else, including unknown types, is text: the format falls back
+    to storing incompressible text blocks as-is.
+    """
     essence = mime.split(";", 1)[0].strip().lower()
-    if essence.startswith("text/") or essence in _TEXT_MIME_TYPES:
-        return StorageClass.TEXT
-    if essence.endswith(("+json", "+xml")):
-        return StorageClass.TEXT
-    if essence.startswith("video/"):
+    top, _, sub = essence.partition("/")
+    if top in ("video", "audio"):
         return StorageClass.RAW_SEEKABLE
-    return StorageClass.MEDIA
+    if (top == "image" and sub != "svg+xml") or top == "font":
+        return StorageClass.MEDIA
+    if top == "application" and (sub in _COMPRESSED_APPLICATION_SUBTYPES or sub.startswith("vnd.")):
+        return StorageClass.MEDIA
+    return StorageClass.TEXT
 
 
 @dataclass(frozen=True)

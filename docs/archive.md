@@ -48,9 +48,11 @@ class Archive(Protocol):
 - **`mime`**: media type of the content, `type/subtype` with optional
   parameters (`text/html; charset=utf-8`).
 - **`storage_class`**: one of the three storage classes below. When omitted,
-  it is inferred from `mime` by `infer_storage_class`: `text/*`,
-  `application/json`, `application/xml`, `*+json`, `*+xml` → `text`;
-  `video/*` → `raw-seekable`; anything else → `media`.
+  it is inferred from `mime` by `infer_storage_class`, which mirrors the
+  `.sediment` format (sediment repository, `docs/format.md` §6.1):
+  `video/*`, `audio/*` → `raw-seekable`; images (except SVG), fonts and
+  compressed `application/*` types → `media`; anything else, including
+  unknown types → `text`.
 - **`timestamp`**: when the content was published or last modified **at the
   source** (not when it was fetched). Must be timezone-aware; stored in UTC.
 - **`metadata`**: public, JSON-encodable facts about the entry (title,
@@ -71,8 +73,8 @@ Invalid arguments raise `ArchiveError` (a `ValueError`) and write nothing.
 | Value | For | Expected storage in `.sediment` |
 | --- | --- | --- |
 | `text` | HTML, wikitext, JSON metadata | compressed, full-text indexed |
-| `media` | images, thumbnails, audio | stored as-is, read whole |
-| `raw-seekable` | video and other large files | stored uncompressed, read by byte range |
+| `media` | images, thumbnails, fonts, archives | stored as-is, read whole |
+| `raw-seekable` | video, audio | stored uncompressed, read by byte range |
 
 The exact on-disk treatment is defined by the `.sediment` format in the
 sediment repository; connectors only declare the class.
