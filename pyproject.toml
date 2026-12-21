@@ -1,0 +1,77 @@
+# uv workspace root. Not a package itself: it only holds the dev tools and the
+# tool configuration shared by every workspace member.
+[project]
+name = "sediment-connectors"
+version = "0.0.0"
+description = "Workspace root for the Sediment connectors (not published)."
+requires-python = ">=3.13"
+
+[dependency-groups]
+# ruff comes from nix-shell (see shell.nix), not from PyPI.
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+# The SDK, plus every connector folder. A new connector is picked up
+# automatically: no need to edit this file.
+members = ["sdk", "connectors/*/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+# Templates contain placeholder tokens and are only valid once generated.
+extend-exclude = ["templates"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "UP",      # modern syntax
+    "B",       # likely bugs
+    "SIM",     # simpler code
+    "RUF",     # ruff-specific
+    "D",       # docstrings on public items
+]
+ignore = [
+    "D105",  # magic methods are self-explanatory
+    "D107",  # __init__ is documented on the class
+]
+
+[tool.ruff.lint.isort]
+# The SDK and every connector package are first-party code of this repository.
+known-first-party = ["sediment_connector*"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Test names describe the behavior; docstrings would repeat them.
+"**/tests/**" = ["D"]
+"conftest.py" = ["D"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+warn_unreachable = true
+files = ["sdk", "connectors", "scripts", "tests", "conftest.py"]
+exclude = ['^templates/']
+
+[[tool.mypy.overrides]]
+# yt-dlp ships no type information. The YouTube connector wraps it behind a
+# typed Protocol, so the untyped surface stays in one place.
+module = ["yt_dlp", "yt_dlp.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["sdk/tests", "connectors", "tests"]
+# importlib mode: test files in different connectors may share a name.
+addopts = ["--import-mode=importlib", "--strict-markers"]
+# Lets tests import the repository tooling as `scripts.*`.
+pythonpath = ["."]
+xfail_strict = true

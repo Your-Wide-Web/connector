@@ -1,0 +1,12 @@
+[project]
+name = "sediment-connector"
+version = "0.1.0"
+description = "SDK for Sediment connectors: manifest model, connector contracts, archive API."
+readme = "README.md"
+requires-python = ">=3.13"
+# Standard library only, on purpose: see docs/architecture.md.
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.9.30,<0.10"]
+build-backend = "uv_build"
