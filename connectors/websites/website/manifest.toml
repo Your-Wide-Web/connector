@@ -1,0 +1,27 @@
+# Connector manifest. Every field is documented in docs/manifest.md.
+id = "website"
+name = "Website"
+kind = "website"
+version = "0.1.0"
+summary = "Keep a full or partial, auto-updating copy of any website."
+description = "README.md"
+authors = ["Sediment contributors"]
+license = "TODO"
+homepage = "https://github.com/Your-Wide-Web/connector"
+repository = "https://github.com/Your-Wide-Web/connector"
+icon = "icon.svg"
+entrypoint = "sediment_connector_website:GenericWebsiteConnector"
+categories = ["general"]
+tags = ["crawler", "mirror"]
+languages = ["mul"]
+min_sediment_version = "0.1.0"
+storage_classes = ["text", "media"]
+
+[network]
+# Generic connector: it only contacts the site the user adds (website.url is
+# empty here, so the user provides it), which Sediment shows when adding it.
+domains = []
+
+[website]
+url = ""
+scope = "to-be-defined"
