@@ -1,4 +1,7 @@
-"""Everything that goes through yt-dlp: search, video details, playable streams, downloads.
+"""Everything that goes through yt-dlp: playable streams, captions, downloads.
+
+Search and video details come from the website (`web.py`, `pages.py`) and fall
+back to yt-dlp when the website cannot be read.
 
 yt-dlp is reached through a factory (`YoutubeDLFactory`) so tests can pass a
 fake and never touch the network.
@@ -15,15 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 import yt_dlp
 
 from sediment_connector import JSONValue
-from sediment_connector_youtube.ids import is_video_id, watch_url
+from sediment_connector_youtube.ids import watch_url
 from sediment_connector_youtube.metadata import public_metadata
-
-SEARCH_LIMIT: Final = 24
-"""Results returned by one search."""
-
-STREAM_FORMAT: Final = "18/b[vcodec!=none][acodec!=none][protocol^=http]"
-"""Format played live: a single progressive MP4 file (audio and video together),
-which any browser plays with range requests. Format 18 is 360p H.264/AAC."""
 
 SAVE_FORMAT_WITH_FFMPEG: Final = (
     "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[ext=mp4]/b"
@@ -80,19 +76,14 @@ def _base_params() -> dict[str, object]:
     }
 
 
-def search_params() -> dict[str, object]:
-    """Options for a search: list results without resolving each video."""
-    return {**_base_params(), "extract_flat": "in_playlist", "skip_download": True}
-
-
 def details_params() -> dict[str, object]:
     """Options to read a video's details without downloading it."""
     return {**_base_params(), "skip_download": True}
 
 
-def stream_params() -> dict[str, object]:
-    """Options to resolve the live stream URL of a video."""
-    return {**_base_params(), "skip_download": True, "format": STREAM_FORMAT}
+def media_params() -> dict[str, object]:
+    """Options to list every stream and caption track of a video."""
+    return {**_base_params(), "skip_download": True}
 
 
 def download_params(workdir: Path, *, ffmpeg: bool) -> dict[str, object]:
@@ -109,27 +100,6 @@ def download_params(workdir: Path, *, ffmpeg: bool) -> dict[str, object]:
 
 
 @dataclass(frozen=True)
-class SearchResult:
-    """One video in search results. Public facts only."""
-
-    id: str
-    title: str
-    channel: str | None
-    duration: float | None
-    view_count: int | None
-
-    def to_json(self) -> dict[str, JSONValue]:
-        """JSON shape returned by the API."""
-        return {
-            "id": self.id,
-            "title": self.title,
-            "channel": self.channel,
-            "duration": self.duration,
-            "view_count": self.view_count,
-        }
-
-
-@dataclass(frozen=True)
 class Stream:
     """A resolved, directly fetchable media URL. Never sent to the browser."""
 
@@ -138,26 +108,198 @@ class Stream:
     expires_at: float
 
 
-def search(factory: YoutubeDLFactory, query: str, limit: int = SEARCH_LIMIT) -> list[SearchResult]:
-    """Search YouTube for videos matching `query`."""
-    with factory(search_params()) as downloader:
-        info = downloader.extract_info(f"ytsearch{limit}:{query}", download=False)
-    results: list[SearchResult] = []
-    for entry in _entries(info):
-        video = entry.get("id")
-        title = entry.get("title")
-        if not isinstance(video, str) or not is_video_id(video) or not isinstance(title, str):
+@dataclass(frozen=True)
+class Format:
+    """One stream of a video the browser can play: video, audio, or both (MP4 or WebM)."""
+
+    itag: str
+    kind: str
+    """`video`, `audio`, or `muxed` (both, the 360p fallback)."""
+    mime: str
+    """MIME type with codecs, as `MediaSource.isTypeSupported` takes it."""
+    height: int | None
+    fps: float | None
+    bitrate: float | None
+    """Kilobits per second."""
+    size: int | None
+    language: str | None
+    default: bool
+    """For audio: the track played unless the user picks another (the original language)."""
+    label: str | None
+    stream: Stream
+
+    def to_json(self) -> dict[str, JSONValue]:
+        """What the browser learns about the format: never its URL."""
+        return {
+            "itag": self.itag,
+            "kind": self.kind,
+            "mime": self.mime,
+            "height": self.height,
+            "fps": self.fps,
+            "bitrate": self.bitrate,
+            "size": self.size,
+            "language": self.language,
+            "default": self.default,
+            "label": self.label,
+        }
+
+
+@dataclass(frozen=True)
+class Caption:
+    """A subtitle track, in WebVTT."""
+
+    id: str
+    label: str
+    language: str
+    auto: bool
+    stream: Stream
+
+    def to_json(self) -> dict[str, JSONValue]:
+        """What the browser learns about the track: never its URL."""
+        return {"id": self.id, "label": self.label, "language": self.language, "auto": self.auto}
+
+
+@dataclass(frozen=True)
+class Media:
+    """Every playable stream and caption track of a video, until `expires_at`."""
+
+    formats: Mapping[str, Format]
+    captions: Mapping[str, Caption]
+    duration: float | None
+    expires_at: float
+
+    def to_json(self) -> dict[str, JSONValue]:
+        """What the browser learns about the streams."""
+        return {
+            "duration": self.duration,
+            "formats": [item.to_json() for item in self.formats.values()],
+            "captions": [item.to_json() for item in self.captions.values()],
+        }
+
+
+def resolve_media(factory: YoutubeDLFactory, video: str, now: float | None = None) -> Media:
+    """The streams and captions of `video`.
+
+    Only MP4 and WebM streams over HTTPS are kept: browsers play them with MediaSource.
+    """
+    with factory(media_params()) as downloader:
+        info = downloader.extract_info(watch_url(video), download=False)
+    if not info:
+        raise LookupError(f"no streams for {video}")
+    now = now or time.time()
+    base_headers = _headers(info.get("http_headers"))
+    formats: dict[str, Format] = {}
+    raw_formats = [f for f in _list(info.get("formats")) if isinstance(f, Mapping)]
+    audio_preference = max(
+        (
+            _optional_number(f.get("language_preference")) or 0.0
+            for f in raw_formats
+            if f.get("vcodec") == "none"
+        ),
+        default=0.0,
+    )
+    for raw in raw_formats:
+        parsed = _format(raw, base_headers, now, audio_preference)
+        if parsed is not None:
+            formats[parsed.itag] = parsed
+    captions: dict[str, Caption] = {}
+    for auto, key in ((False, "subtitles"), (True, "automatic_captions")):
+        tracks = info.get(key)
+        if not isinstance(tracks, Mapping):
             continue
-        results.append(
-            SearchResult(
-                id=video,
-                title=title,
-                channel=_optional_str(entry.get("channel") or entry.get("uploader")),
-                duration=_optional_number(entry.get("duration")),
-                view_count=_optional_int(entry.get("view_count")),
-            )
+        for language, entries in tracks.items():
+            # Automatic captions are offered in every language by machine
+            # translation: keep only the original one.
+            if auto and not str(language).endswith("-orig"):
+                continue
+            caption = _caption(str(language), entries, auto, base_headers, now)
+            if caption is not None and caption.id not in captions:
+                captions[caption.id] = caption
+    if not formats:
+        raise LookupError(f"no playable stream for {video}")
+    return Media(
+        formats=formats,
+        captions=captions,
+        duration=_optional_number(info.get("duration")),
+        expires_at=min(f.stream.expires_at for f in formats.values()),
+    )
+
+
+def _format(
+    raw: Mapping[str, object], base_headers: Mapping[str, str], now: float, audio_preference: float
+) -> Format | None:
+    itag = raw.get("format_id")
+    url = raw.get("url")
+    if not isinstance(itag, str) or not itag.isdigit():
+        return None  # e.g. "140-drc" (compressed dynamics) or storyboards
+    if raw.get("protocol") != "https" or not isinstance(url, str) or not url.startswith("https://"):
+        return None
+    ext = raw.get("ext")
+    if ext not in ("mp4", "m4a", "webm"):
+        return None
+    vcodec, acodec = str(raw.get("vcodec") or "none"), str(raw.get("acodec") or "none")
+    has_video, has_audio = vcodec != "none", acodec != "none"
+    if has_video and has_audio:
+        kind, codecs = "muxed", f"{vcodec}, {acodec}"
+    elif has_video:
+        kind, codecs = "video", vcodec
+    elif has_audio:
+        kind, codecs = "audio", acodec
+    else:
+        return None
+    if kind != "muxed" and raw.get("container") not in ("mp4_dash", "m4a_dash", "webm_dash"):
+        return None
+    if kind == "muxed" and ext != "mp4":
+        return None
+    language = raw.get("language")
+    preference = _optional_number(raw.get("language_preference")) or 0.0
+    headers = {**base_headers, **_headers(raw.get("http_headers"))}
+    return Format(
+        itag=itag,
+        kind=kind,
+        mime=f"{'audio' if kind == 'audio' else 'video'}/{'webm' if ext == 'webm' else 'mp4'};"
+        f' codecs="{codecs}"',
+        height=_optional_int(raw.get("height")),
+        fps=_optional_number(raw.get("fps")),
+        bitrate=_optional_number(raw.get("tbr")),
+        size=_optional_int(raw.get("filesize")),
+        language=language if isinstance(language, str) else None,
+        default=kind != "audio" or preference >= audio_preference,
+        label=_optional_str(raw.get("format_note")),
+        stream=Stream(url=url, headers=headers, expires_at=_expiry(url, now)),
+    )
+
+
+def _caption(
+    language: str, entries: object, auto: bool, base_headers: Mapping[str, str], now: float
+) -> Caption | None:
+    for entry in _list(entries):
+        if not isinstance(entry, Mapping) or entry.get("ext") != "vtt":
+            continue
+        url = entry.get("url")
+        if not isinstance(url, str) or not url.startswith("https://"):
+            continue
+        name = _optional_str(entry.get("name")) or language
+        code = language.removesuffix("-orig")
+        label = f"{name.removesuffix(' (Original)')} (auto-generated)" if auto else name
+        return Caption(
+            id=f"{code}.auto" if auto else code,
+            label=label,
+            language=code,
+            auto=auto,
+            stream=Stream(
+                url=url, headers=dict(base_headers), expires_at=now + STREAM_URL_LIFETIME
+            ),
         )
-    return results
+    return None
+
+
+def _headers(value: object) -> dict[str, str]:
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, Mapping) else {}
+
+
+def _list(value: object) -> list[object]:
+    return value if isinstance(value, list) else []
 
 
 def details(factory: YoutubeDLFactory, video: str) -> dict[str, JSONValue]:
@@ -170,37 +312,12 @@ def details(factory: YoutubeDLFactory, video: str) -> dict[str, JSONValue]:
     return public_metadata(info, url)
 
 
-def resolve_stream(factory: YoutubeDLFactory, video: str, now: float | None = None) -> Stream:
-    """The progressive stream to play `video` live. See `STREAM_FORMAT`."""
-    with factory(stream_params()) as downloader:
-        info = downloader.extract_info(watch_url(video), download=False)
-    if not info:
-        raise LookupError(f"no stream for {video}")
-    url = info.get("url")
-    if not isinstance(url, str) or not url.startswith("https://"):
-        raise LookupError(f"no progressive stream for {video}")
-    raw_headers = info.get("http_headers")
-    headers = (
-        {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, Mapping) else {}
-    )
-    return Stream(url=url, headers=headers, expires_at=_expiry(url, now or time.time()))
-
-
 def _expiry(url: str, now: float) -> float:
     expire = parse_qs(urlsplit(url).query).get("expire", [""])[0]
     if expire.isdigit():
         # Renew a little before the URL actually expires.
         return min(float(expire) - 60, now + STREAM_URL_LIFETIME)
     return now + STREAM_URL_LIFETIME
-
-
-def _entries(info: Mapping[str, object] | None) -> list[Mapping[str, object]]:
-    if not info:
-        return []
-    entries = info.get("entries")
-    if not isinstance(entries, list):
-        return []
-    return [entry for entry in entries if isinstance(entry, Mapping)]
 
 
 def _optional_str(value: object) -> str | None:

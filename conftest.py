@@ -1,14 +1,23 @@
 """Pytest configuration shared by every test in the repository.
 
+Each connector's `tests/` folder is put on the import path, so tests can share
+helpers there (pytest's importlib mode does not do it). Name helper modules
+after the connector to avoid clashes, such as `youtube_data.py`.
+
 Tests must be offline. This fixture makes any attempt to reach the network
 fail loudly, without extra dependencies: DNS resolution and socket connections
 outside Unix domain sockets raise `NetworkBlockedError`.
 """
 
 import socket
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+for _tests in sorted(Path(__file__).parent.glob("connectors/*/*/tests")):
+    sys.path.append(str(_tests))
 
 
 class NetworkBlockedError(RuntimeError):

@@ -324,7 +324,7 @@ requires-dist = [{ name = "sediment-connector", editable = "sdk" }]
 
 [[package]]
 name = "sediment-connector-youtube"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "connectors/applications/youtube" }
 dependencies = [
     { name = "sediment-connector" },
