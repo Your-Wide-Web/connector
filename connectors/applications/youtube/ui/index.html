@@ -3,24 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <title>YouTube · Sediment</title>
+    <meta name="color-scheme" content="dark light" />
+    <title>YouTube</title>
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/roboto-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/roboto-medium.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="#/">YouTube</a>
-      <form class="search" id="search-form" role="search">
-        <input id="search-input" name="q" type="search" placeholder="Search videos" autocomplete="off" aria-label="Search videos" />
-        <button type="submit">Search</button>
-      </form>
-      <a class="back" href="/" title="Back to Sediment">Sediment</a>
-    </header>
-    <p class="banner" id="offline-banner" hidden>
-      The app is unreachable. You can still watch the videos you saved.
+    <header class="masthead" id="masthead"></header>
+    <nav class="guide" id="guide" aria-label="Guide"></nav>
+    <nav class="mini-guide" id="mini-guide" aria-label="Guide"></nav>
+    <div class="scrim" id="scrim" hidden></div>
+    <p class="banner" id="offline-banner" role="status" hidden>
+      The app is unreachable. You can still watch the videos you downloaded.
     </p>
-    <main id="view" aria-live="polite"></main>
+    <main class="page" id="view"></main>
     <script type="module" src="app.js"></script>
   </body>
 </html>
