@@ -17,6 +17,7 @@ import yt_dlp
 
 from sediment_connector import AppContext, Request, Response
 from sediment_connector_youtube import YouTubeConnector
+from sediment_connector_youtube.connector import friendly_error
 
 VIDEO_ID = yt.VIDEO
 CANONICAL = f"https://www.youtube.com/watch?v={VIDEO_ID}"
@@ -246,7 +247,11 @@ def context(tmp_path: Path) -> AppContext:
 
 
 def app(fetch: FakeFetch | None = None) -> YouTubeConnector:
-    return YouTubeConnector(FakeYoutubeDL, fetch or FakeFetch(), ffmpeg=False)
+    return YouTubeConnector(FakeYoutubeDL, fetch or FakeFetch(), ffmpeg=False, sleep=no_wait)
+
+
+def no_wait(_seconds: float) -> None:
+    """Retries happen at once in tests."""
 
 
 def get(
@@ -505,7 +510,11 @@ def test_streams_are_proxied_with_range_requests_without_leaking_upstream_detail
     assert body_bytes(response) == b"mp4!"
     assert response.headers["Content-Range"] == "bytes 0-3/100"
     assert "Set-Cookie" not in response.headers
-    url, headers, _body = fetch.requests[0]
+    # First, a one-byte check that YouTube serves the resolved streams.
+    probe_url, probe_headers, _body = fetch.requests[0]
+    assert probe_url == stream_url("140")
+    assert probe_headers["Range"] == "bytes=0-0"
+    url, headers, _body = fetch.requests[1]
     assert url == stream_url("137")
     assert headers["Range"] == "bytes=0-3"
 
@@ -515,7 +524,23 @@ def test_the_plain_stream_is_the_muxed_360p_one(context: AppContext) -> None:
 
     get(app(fetch), context, f"/api/videos/{VIDEO_ID}/stream")
 
-    assert fetch.urls == [stream_url("18")]
+    assert fetch.urls[-1] == stream_url("18")
+
+
+def test_the_audio_tracks_of_dubbed_videos_are_kept(context: AppContext) -> None:
+    class Dubbed(FakeYoutubeDL):
+        def extract_info(self, url: str, download: bool = True) -> dict[str, object]:
+            info = super().extract_info(url, download)
+            formats = info["formats"]
+            assert isinstance(formats, list)
+            formats.append({**formats[3], "format_id": "140-1", "language": "fr"})
+            return info
+
+    media = body_object(
+        get(YouTubeConnector(Dubbed, FakeFetch()), context, f"/api/videos/{VIDEO_ID}/media")
+    )
+
+    assert "140-1" in [f["itag"] for f in media["formats"]]
 
 
 def test_unknown_streams_are_not_found(context: AppContext) -> None:
@@ -532,14 +557,37 @@ def test_streams_are_resolved_once_and_reused(context: AppContext) -> None:
     assert len(FakeYoutubeDL.calls) == 1
 
 
+def test_refused_streams_are_resolved_again_before_reaching_the_player(
+    context: AppContext,
+) -> None:
+    # The streams of the first two resolutions are refused, even when asked again.
+    fetch = FakeFetch(statuses=[403] * 6)
+
+    response = get(app(fetch), context, f"/api/videos/{VIDEO_ID}/media")
+
+    assert response.status == 200
+    assert len(FakeYoutubeDL.calls) == 3
+    # The last resolution is not checked: there would be nothing left to try.
+    assert len(fetch.requests) == 6
+
+
 def test_streams_are_resolved_again_when_the_url_was_rejected(context: AppContext) -> None:
-    fetch = FakeFetch(statuses=[403])
+    fetch = FakeFetch(statuses=[206, 403, 403, 403])  # Accepted at first, then refused.
 
     response = get(app(fetch), context, f"/api/videos/{VIDEO_ID}/streams/137")
 
     assert response.status == 206
-    assert len(fetch.requests) == 2
     assert len(FakeYoutubeDL.calls) == 2
+
+
+def test_a_stream_refused_once_is_asked_again(context: AppContext) -> None:
+    fetch = FakeFetch(statuses=[206, 403])
+
+    response = get(app(fetch), context, f"/api/videos/{VIDEO_ID}/streams/137")
+
+    assert response.status == 206
+    assert len(FakeYoutubeDL.calls) == 1
+    assert fetch.urls[1:] == [stream_url("137"), stream_url("137")]
 
 
 def test_captions_are_served_as_webvtt(context: AppContext) -> None:
@@ -661,10 +709,20 @@ def test_saving_runs_in_the_background_and_hands_the_job_to_sediment(
         "state": "queued",
         "progress": 0.0,
         "error": None,
+        "card": None,
     }
     jobs = body_json(get(connector, context, "/api/jobs"))
     assert jobs == {
-        "jobs": [{"id": 1, "video": VIDEO_ID, "state": "done", "progress": 1.0, "error": None}]
+        "jobs": [
+            {
+                "id": 1,
+                "video": VIDEO_ID,
+                "state": "done",
+                "progress": 1.0,
+                "error": None,
+                "card": None,
+            }
+        ]
     }
     [outbox] = context.outbox()
     records = [json.loads(line) for line in (outbox / "entries.jsonl").read_text().splitlines()]
@@ -674,12 +732,34 @@ def test_saving_runs_in_the_background_and_hands_the_job_to_sediment(
     assert not list((context.staging_dir / "work").iterdir())
 
 
+def test_a_save_keeps_the_card_the_ui_sent(context: AppContext) -> None:
+    connector = app()
+    card = {"id": VIDEO_ID, "title": "T", "thumbnail": yt.THUMB.format(VIDEO_ID), "x": 1}
+
+    job = body_object(
+        get(connector, context, f"/api/videos/{VIDEO_ID}/save", "POST", body={"card": card})
+    )
+    connector.wait_for_saves(timeout=10)
+    other = body_object(
+        get(connector, context, f"/api/videos/{yt.OTHER}/save", "POST", body={"card": card})
+    )
+
+    assert job["card"] == {
+        "id": VIDEO_ID,
+        "title": "T",
+        "thumbnail": proxied(yt.THUMB.format(VIDEO_ID)),
+    }
+    assert other["card"] is None  # Not this video's card.
+    jobs = body_object(get(connector, context, "/api/jobs"))["jobs"]
+    assert jobs[-1]["card"]["title"] == "T"
+
+
 def test_a_failed_save_is_reported_and_leaves_nothing_behind(context: AppContext) -> None:
     class Broken(FakeYoutubeDL):
         def extract_info(self, url: str, download: bool = True) -> dict[str, object]:
             raise yt_dlp.utils.DownloadError("ERROR: [youtube] Video unavailable")
 
-    connector = YouTubeConnector(Broken, FakeFetch(), ffmpeg=False)
+    connector = YouTubeConnector(Broken, FakeFetch(), ffmpeg=False, sleep=no_wait)
 
     get(connector, context, f"/api/videos/{VIDEO_ID}/save", "POST")
     connector.wait_for_saves(timeout=10)
@@ -701,7 +781,9 @@ def test_yt_dlp_errors_become_bad_gateway(context: AppContext) -> None:
     response = get(YouTubeConnector(Broken, FakeFetch()), context, f"/api/videos/{VIDEO_ID}/media")
 
     assert response.status == 502
-    assert body_json(response) == {"error": "Sign in to confirm your age"}
+    assert body_json(response) == {
+        "error": "This video is age-restricted: YouTube only plays it signed in."
+    }
 
 
 def test_youtube_errors_become_bad_gateway(context: AppContext) -> None:
@@ -731,3 +813,22 @@ def test_network_failures_become_service_unavailable(context: AppContext) -> Non
 def test_unknown_routes_and_methods(context: AppContext) -> None:
     assert get(app(), context, "/api/nope").status == 404
     assert get(app(), context, "/api/search?q=x", "DELETE").status == 405
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        (
+            "ERROR: [youtube] abc: Sign in to confirm your age. This video may be"
+            " inappropriate. Use --cookies-from-browser or --cookies for the authentication.",
+            "This video is age-restricted: YouTube only plays it signed in.",
+        ),
+        (
+            "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies",
+            "YouTube asks to confirm this is not a bot. Try again in a few minutes.",
+        ),
+        ("ERROR: [youtube] abc: Some new failure. Use --cookies-from-browser", "Some new failure."),
+    ],
+)
+def test_yt_dlp_errors_are_readable(raw: str, shown: str) -> None:
+    assert friendly_error(raw) == shown

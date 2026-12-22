@@ -484,6 +484,7 @@ def watch(initial_data: object, player: object) -> JSON:
     return {
         "id": video if isinstance(video, str) else None,
         "title": title,
+        "thumbnail": best_image(get(details, "thumbnail")),
         "channel": channel,
         "duration": int(length) if isinstance(length, str) and length.isdigit() else None,
         "views": text(get(view_renderer, "viewCount")),

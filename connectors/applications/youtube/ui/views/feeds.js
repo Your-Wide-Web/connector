@@ -12,7 +12,7 @@ import {
 import { h, show } from '../lib/dom.js';
 import { ago, bytes } from '../lib/format.js';
 import { icon } from '../lib/icons.js';
-import { onChange, refreshSaved, store } from '../lib/store.js';
+import { onChange, refreshSaved, save, store } from '../lib/store.js';
 
 function failed(view, error) {
   if (error.name !== 'AbortError') {
@@ -53,8 +53,44 @@ export async function renderSubscriptions(view, signal) {
   }
 }
 
+/**
+ * The layout of the user's lists (History, Liked videos, Downloads): the
+ * title, then the videos on the left and the page's actions on the right,
+ * both starting at the same height.
+ */
+function listPage(title, main, ...side) {
+  return h(
+    'div',
+    { class: 'list-page' },
+    h('h1', { class: 'list-page-title' }, title),
+    h('div', { class: 'list-page-body' }, h('div', { class: 'list-page-main' }, main), h('aside', { class: 'list-page-side' }, side)),
+  );
+}
+
+function sideButton(iconName, label, onclick) {
+  return h('button', { type: 'button', class: 'side-action', onclick }, icon(iconName), h('span', {}, label));
+}
+
+function sideStats(...lines) {
+  return h('div', { class: 'side-stats' }, lines.filter(Boolean).map((line) => h('p', {}, line)));
+}
+
+function totalDuration(videos) {
+  const seconds = videos.reduce((sum, video) => sum + (video.duration ?? 0), 0);
+  if (!seconds) {
+    return null;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return hours ? `${hours} h ${minutes} min` : `${minutes} min`;
+}
+
+function playAll(videos) {
+  return videos.length > 0 && h('a', { class: 'pill-button primary play-all', href: `#/watch?v=${videos[0].id}` }, icon('play'), 'Play all');
+}
+
 export async function renderHistory(view, signal) {
-  show(view, pageTitle('Watch history'));
+  show(view, listPage('Watch history', h('p', { class: 'loading-line' })));
   try {
     const { videos } = await app.history();
     if (signal.aborted) {
@@ -78,20 +114,18 @@ export async function renderHistory(view, signal) {
         }),
       ),
     );
-    const clear = h('button', { type: 'button', class: 'text-button' }, icon('trash'), 'Clear all watch history');
-    clear.addEventListener('click', async () => {
-      if (confirm('Clear all watch history? Your home feed is built from it.')) {
-        await app.forget();
-        renderHistory(view, signal);
-      }
-    });
     show(
       view,
-      h(
-        'div',
-        { class: 'history-page' },
-        h('div', {}, pageTitle('Watch history'), videos.length ? list : emptyState('history', 'This list has no videos.', 'Videos you watch appear here. History stays on this box.')),
-        h('aside', { class: 'history-side' }, clear, h('p', {}, 'Your history is kept on this box only. It builds your home feed.')),
+      listPage(
+        'Watch history',
+        videos.length ? list : emptyState('history', 'This list has no videos', 'Videos you watch appear here.'),
+        sideButton('trash', 'Clear all watch history', async () => {
+          if (confirm('Clear all watch history? Your home feed is built from it.')) {
+            await app.forget();
+            renderHistory(view, signal);
+          }
+        }),
+        h('p', { class: 'side-note' }, 'Your history stays on this box. It builds your home feed and is never sent to YouTube.'),
       ),
     );
   } catch (error) {
@@ -100,6 +134,7 @@ export async function renderHistory(view, signal) {
 }
 
 export async function renderLiked(view, signal) {
+  show(view, listPage('Liked videos', h('p', { class: 'loading-line' })));
   try {
     const { videos } = await app.liked();
     if (signal.aborted) {
@@ -107,72 +142,110 @@ export async function renderLiked(view, signal) {
     }
     show(
       view,
-      pageTitle('Liked videos', h('span', { class: 'count' }, `${videos.length} videos`)),
-      videos.length
-        ? h(
-            'div',
-            { class: 'results' },
-            videos.map((video) =>
-              listCard(video, {
-                menuItems: [
-                  {
-                    icon: 'trash',
-                    label: 'Remove from Liked videos',
-                    action: async () => {
-                      await app.unlike(video.id);
-                      renderLiked(view, signal);
+      listPage(
+        'Liked videos',
+        videos.length
+          ? h(
+              'div',
+              { class: 'results' },
+              videos.map((video) =>
+                listCard(video, {
+                  menuItems: [
+                    {
+                      icon: 'trash',
+                      label: 'Remove from Liked videos',
+                      action: async () => {
+                        await app.unlike(video.id);
+                        renderLiked(view, signal);
+                      },
                     },
-                  },
-                ],
-              }),
-            ),
-          )
-        : emptyState('like', 'No liked videos yet', 'Videos you like appear here. Likes stay on this box.'),
+                  ],
+                }),
+              ),
+            )
+          : emptyState('like', 'No liked videos yet', 'Videos you like appear here.'),
+        sideStats(`${videos.length} ${videos.length === 1 ? 'video' : 'videos'}`, totalDuration(videos)),
+        playAll(videos),
+        h('p', { class: 'side-note' }, 'Your likes stay on this box and shape your home feed.'),
+      ),
     );
   } catch (error) {
     failed(view, error);
   }
 }
 
+/** A download in progress, waiting or failed, shaped like the videos below it. */
+function jobRow(job) {
+  const video = job.card ?? { id: job.video };
+  const percent = Math.round((job.progress ?? 0) * 100);
+  const status = {
+    queued: 'Waiting to download',
+    running: `Downloading… ${percent}%`,
+    done: 'Adding to your library…',
+    failed: 'Download failed',
+  }[job.state];
+  const retry = h('button', { type: 'button', class: 'pill-button', onclick: () => save(job.video, job.card) }, icon('replay'), 'Retry');
+  return h(
+    'div',
+    { class: `list-card job-card ${job.state}`, 'data-video': job.video },
+    h(
+      'a',
+      { class: 'thumbnail', href: `#/watch?v=${job.video}`, tabindex: '-1', 'aria-hidden': 'true' },
+      h('img', { src: video.thumbnail ?? app.thumbnailUrl(job.video), alt: '', loading: 'lazy' }),
+      h(
+        'span',
+        { class: 'job-overlay' },
+        job.state === 'failed' ? icon('notInterested', 'icon') : h('span', { class: 'progress-ring large', style: `--progress:${percent}%` }),
+      ),
+      h('span', { class: 'job-progress', style: `--progress:${job.state === 'queued' ? 0 : percent}%` }),
+    ),
+    h(
+      'div',
+      { class: 'card-text' },
+      h('h3', { class: 'card-title' }, h('a', { href: `#/watch?v=${job.video}` }, video.title ?? 'Video')),
+      video.channel?.name && h('div', { class: 'card-channel' }, video.channel.name),
+      h('p', { class: `job-status ${job.state}`, role: 'status' }, status),
+      job.state === 'failed' && job.error && h('p', { class: 'job-error' }, job.error),
+      job.state === 'failed' && h('div', { class: 'job-actions' }, retry),
+    ),
+  );
+}
+
 export function renderDownloads(view, signal) {
   const render = () => {
-    const active = store.jobs.filter((job) => job.state === 'queued' || job.state === 'running');
-    const failedJobs = store.jobs.filter((job) => job.state === 'failed');
+    const jobs = store.jobs.filter(
+      (job) => job.state !== 'done' || !store.savedVideo(job.video),
+    );
     const videos = store.saved;
     const total = videos.reduce((sum, video) => sum + (video.size ?? 0), 0);
     show(
       view,
-      pageTitle('Downloads', total > 0 && h('span', { class: 'count' }, `${videos.length} videos • ${bytes(total)}`)),
-      (active.length > 0 || failedJobs.length > 0) &&
-        h(
-          'ul',
-          { class: 'jobs' },
-          [...active, ...failedJobs].map((job) =>
-            h(
-              'li',
-              { class: `job ${job.state}` },
-              h('a', { href: `#/watch?v=${job.video}` }, h('img', { src: app.thumbnailUrl(job.video), alt: '' })),
-              h(
-                'div',
+      listPage(
+        'Downloads',
+        [
+          jobs.length > 0 &&
+            h('section', { class: 'downloading' }, h('h2', { class: 'section-title' }, 'Downloading'), h('div', { class: 'results' }, jobs.map(jobRow))),
+          videos.length
+            ? h(
+                'section',
                 {},
-                h('a', { href: `#/watch?v=${job.video}` }, job.video),
-                job.state === 'failed'
-                  ? h('p', { class: 'error' }, `Download failed: ${job.error}`)
-                  : h('progress', { max: 1, value: job.progress, 'aria-label': 'Download progress' }),
-              ),
-            ),
-          ),
+                jobs.length > 0 && h('h2', { class: 'section-title' }, 'Downloaded'),
+                h(
+                  'div',
+                  { class: 'results' },
+                  videos.map((video) => listCard({ ...video, published: video.storedAt ? `Downloaded ${ago(video.storedAt)}` : null })),
+                ),
+              )
+            : !jobs.length && emptyState('download', 'No downloads', 'Videos you download play without the internet.'),
+        ],
+        sideStats(
+          `${videos.length} ${videos.length === 1 ? 'video' : 'videos'}`,
+          total > 0 && bytes(total),
+          totalDuration(videos),
         ),
-      videos.length
-        ? h(
-            'div',
-            { class: 'results' },
-            videos.map((video) => {
-              const card = listCard({ ...video, published: video.storedAt ? `Downloaded ${ago(video.storedAt)}` : null });
-              return card;
-            }),
-          )
-        : emptyState('download', 'No downloads', 'Videos you download are kept in your Sediment library and play without the internet.'),
+        playAll(videos),
+        h('p', { class: 'side-note' }, 'Downloads are kept in your Sediment library and play without the internet.'),
+      ),
     );
   };
   render();

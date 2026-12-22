@@ -7,6 +7,7 @@ yt-dlp is reached through a factory (`YoutubeDLFactory`) so tests can pass a
 fake and never touch the network.
 """
 
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ SAVE_FORMAT_WITH_FFMPEG: Final = (
 
 SAVE_FORMAT_WITHOUT_FFMPEG: Final = "b[ext=mp4]/b"
 """Format saved without ffmpeg: the best single file that has audio and video."""
+
+_FORMAT_ID_RE: Final = re.compile(r"^\d+(-\d+)?$")
 
 STREAM_URL_LIFETIME: Final = 3600.0
 """Seconds a resolved stream URL is reused when it does not say when it expires."""
@@ -65,10 +68,12 @@ def yt_dlp_version() -> str:
     return str(yt_dlp.version.__version__)
 
 
-def _base_params() -> dict[str, object]:
+def _base_params(cache_dir: Path | None = None) -> dict[str, object]:
     return {
-        # yt-dlp's cache lives in the user's home by default; keep nothing.
-        "cachedir": False,
+        # yt-dlp caches YouTube's player code and solved challenges (nothing
+        # about the user) in the user's home by default: use the app's data
+        # directory instead, or nothing.
+        "cachedir": str(cache_dir) if cache_dir else False,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -81,15 +86,25 @@ def details_params() -> dict[str, object]:
     return {**_base_params(), "skip_download": True}
 
 
-def media_params() -> dict[str, object]:
-    """Options to list every stream and caption track of a video."""
-    return {**_base_params(), "skip_download": True}
+def media_params(cache_dir: Path | None = None) -> dict[str, object]:
+    """Options to list every stream and caption track of a video.
+
+    HLS manifests are skipped: the player uses the DASH streams, and fetching
+    the manifest costs a round trip.
+    """
+    return {
+        **_base_params(cache_dir),
+        "skip_download": True,
+        "extractor_args": {"youtube": {"skip": ["hls"]}},
+    }
 
 
-def download_params(workdir: Path, *, ffmpeg: bool) -> dict[str, object]:
+def download_params(
+    workdir: Path, *, ffmpeg: bool, cache_dir: Path | None = None
+) -> dict[str, object]:
     """Options to download a video and its thumbnail into `workdir`."""
     params: dict[str, object] = {
-        **_base_params(),
+        **_base_params(cache_dir),
         "format": SAVE_FORMAT_WITH_FFMPEG if ffmpeg else SAVE_FORMAT_WITHOUT_FFMPEG,
         "outtmpl": {"default": str(workdir / "%(id)s.%(ext)s")},
         "writethumbnail": True,
@@ -177,12 +192,17 @@ class Media:
         }
 
 
-def resolve_media(factory: YoutubeDLFactory, video: str, now: float | None = None) -> Media:
+def resolve_media(
+    factory: YoutubeDLFactory,
+    video: str,
+    now: float | None = None,
+    cache_dir: Path | None = None,
+) -> Media:
     """The streams and captions of `video`.
 
     Only MP4 and WebM streams over HTTPS are kept: browsers play them with MediaSource.
     """
-    with factory(media_params()) as downloader:
+    with factory(media_params(cache_dir)) as downloader:
         info = downloader.extract_info(watch_url(video), download=False)
     if not info:
         raise LookupError(f"no streams for {video}")
@@ -230,8 +250,10 @@ def _format(
 ) -> Format | None:
     itag = raw.get("format_id")
     url = raw.get("url")
-    if not isinstance(itag, str) or not itag.isdigit():
-        return None  # e.g. "140-drc" (compressed dynamics) or storyboards
+    if not isinstance(itag, str) or not _FORMAT_ID_RE.match(itag):
+        # e.g. "140-drc" (compressed dynamics) or storyboards; "251-1" is
+        # one of the audio tracks of a dubbed video, and is kept.
+        return None
     if raw.get("protocol") != "https" or not isinstance(url, str) or not url.startswith("https://"):
         return None
     ext = raw.get("ext")

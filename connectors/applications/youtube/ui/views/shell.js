@@ -306,12 +306,13 @@ function buildGuide() {
           ),
         ),
       ),
+    // Back to Sediment, at the bottom left like a footer.
     h(
       'div',
-      { class: 'guide-section' },
+      { class: 'guide-bottom' },
       h('a', { class: 'guide-entry', href: '/', title: 'Back to Sediment' }, icon('back'), h('span', {}, 'Sediment')),
+      h('p', { class: 'guide-footer' }, 'Private: nothing you do here is sent to YouTube.'),
     ),
-    h('p', { class: 'guide-footer' }, 'Private: nothing you do here is sent to YouTube.'),
   );
   show(
     miniGuide,
@@ -319,6 +320,7 @@ function buildGuide() {
     entry('#/feed/subscriptions', 'subscriptions', 'Subscriptions'),
     entry('#/feed/you', 'you', 'You'),
     entry('#/feed/downloads', 'download', 'Downloads'),
+    h('a', { class: 'guide-entry mini-bottom', href: '/', title: 'Back to Sediment' }, icon('back'), h('span', {}, 'Sediment')),
   );
   for (const link of [...guide.querySelectorAll('a'), ...miniGuide.querySelectorAll('a')]) {
     link.addEventListener('click', () => {

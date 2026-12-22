@@ -88,7 +88,12 @@ def test_subscription_uploads_carry_the_channel(tmp_path: Path) -> None:
 
     items = feed["items"]
     assert [video["id"] for video in items] == [yt.VIDEO, yt.OTHER]
-    assert items[0]["channel"] == {"id": SUB_CHANNEL, "name": "Subscribed", "avatar": None}
+    # Subscribed without an avatar: the channel page's is used.
+    assert items[0]["channel"] == {
+        "id": SUB_CHANNEL,
+        "name": "Subscribed",
+        "avatar": "https://yt3.googleusercontent.com/a=s176-c-k-no-rj",
+    }
 
 
 def test_disliked_videos_never_show(tmp_path: Path) -> None:

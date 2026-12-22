@@ -27,6 +27,8 @@ class Job:
     state: JobState = "queued"
     progress: float = 0.0
     error: str | None = None
+    card: dict[str, JSONValue] | None = None
+    """What the UI shows of the video while it downloads (title, thumbnail...)."""
 
     def to_json(self) -> dict[str, JSONValue]:
         """JSON shape returned by the API."""
@@ -36,6 +38,7 @@ class Job:
             "state": self.state,
             "progress": round(self.progress, 3),
             "error": self.error,
+            "card": self.card,
         }
 
 
@@ -50,13 +53,13 @@ class SaveQueue:
         self._pending: queue.Queue[Job] = queue.Queue()
         threading.Thread(target=self._work, name="save-jobs", daemon=True).start()
 
-    def submit(self, video: str) -> Job:
+    def submit(self, video: str, card: dict[str, JSONValue] | None = None) -> Job:
         """Queue `video`, unless it is already queued or running."""
         with self._lock:
             for job in self._jobs.values():
                 if job.video == video and job.state in ("queued", "running"):
                     return job
-            job = Job(id=next(self._ids), video=video)
+            job = Job(id=next(self._ids), video=video, card=card)
             self._jobs[job.id] = job
         self._pending.put(job)
         return job
@@ -119,4 +122,4 @@ class SaveQueue:
 
 def _message(error: Exception) -> str:
     text = str(error).removeprefix("ERROR: ").strip()
-    return text or type(error).__name__
+    return text.split(" Use --cookies", 1)[0].strip() or type(error).__name__

@@ -12,6 +12,7 @@ English is requested so that the parsers can rely on English texts.
 import json
 import re
 import threading
+import zlib
 from collections.abc import Mapping
 from typing import Final
 from urllib.parse import urlencode
@@ -136,6 +137,8 @@ class YouTubeWeb:
         request_headers = {
             "User-Agent": USER_AGENT,
             "Accept-Language": f"{LANGUAGE};q=0.9",
+            # Pages are ten times smaller compressed: much faster to load.
+            "Accept-Encoding": "gzip, deflate",
             "Cookie": CONSENT_COOKIE,
             **headers,
         }
@@ -144,8 +147,28 @@ class YouTubeWeb:
             if response.status != 200:
                 raise YouTubeError(f"YouTube answered {response.status}")
             data = response.read(MAX_PAGE_BYTES + 1)
+            encoding = next(
+                (v for k, v in response.headers.items() if k.lower() == "content-encoding"), ""
+            )
         finally:
             response.close()
         if len(data) > MAX_PAGE_BYTES:
             raise YouTubeError("YouTube answered too much data")
+        return _decompress(data, encoding.strip().lower())
+
+
+def _decompress(data: bytes, encoding: str) -> bytes:
+    """`data` decoded from its `Content-Encoding`, refusing more than `MAX_PAGE_BYTES`."""
+    if encoding in ("", "identity"):
         return data
+    if encoding not in ("gzip", "deflate"):
+        raise YouTubeError(f"YouTube answered an unsupported encoding: {encoding}")
+    # gzip has a header; deflate is a zlib stream.
+    decoder = zlib.decompressobj(zlib.MAX_WBITS | 16 if encoding == "gzip" else zlib.MAX_WBITS)
+    try:
+        decoded = decoder.decompress(data, MAX_PAGE_BYTES + 1)
+    except zlib.error as error:
+        raise YouTubeError("YouTube answered corrupt compressed data") from error
+    if len(decoded) > MAX_PAGE_BYTES or decoder.unconsumed_tail:
+        raise YouTubeError("YouTube answered too much data")
+    return decoded

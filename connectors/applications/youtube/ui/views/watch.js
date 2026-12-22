@@ -11,6 +11,7 @@ import {
   emptyState,
   infiniteScroll,
   menuButton,
+  pausePrefetch,
   showMenu,
   toast,
   watchHref,
@@ -87,6 +88,10 @@ function richText(content, { videoId, onSeek }) {
   return parts;
 }
 
+/** The video watched before this one, for the player's Previous button. */
+let previousVideo = null;
+let currentVideo = null;
+
 export async function renderWatch(view, params, signal) {
   const id = params.get('v') ?? '';
   if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
@@ -94,10 +99,24 @@ export async function renderWatch(view, params, signal) {
     return;
   }
   const startAt = Number(params.get('t')?.replace(/s$/, '')) || 0;
+  if (currentVideo !== id) {
+    previousVideo = currentVideo;
+    currentVideo = id;
+  }
+  // The streams take the longest to resolve: ask for them first, in parallel
+  // with the details (unless the video is downloaded).
+  let media = store.savedVideo(id) ? null : app.media(id, signal);
+  if (media) {
+    media.catch(() => {});
+    pausePrefetch(media);
+  }
   // Opened directly (a link, a reload): the list of downloads may not be loaded yet.
   const savedVideo = store.savedVideo(id) ?? (await refreshSaved(), store.savedVideo(id));
   if (signal.aborted) {
     return;
+  }
+  if (savedVideo) {
+    media = null;
   }
 
   const watch = h('div', { class: 'watch' });
@@ -128,6 +147,7 @@ export async function renderWatch(view, params, signal) {
   document.title = `${details.title ?? id} - YouTube`;
 
   const thumbnail = imageUrl(`https://i.ytimg.com/vi/${id}/mqdefault.jpg`);
+  const poster = details.thumbnail ?? savedVideo?.thumbnail ?? thumbnail;
   const card = {
     id,
     title: details.title,
@@ -143,6 +163,8 @@ export async function renderWatch(view, params, signal) {
   const player = createPlayer({
     id,
     saved: savedVideo,
+    media,
+    poster,
     startAt: resume,
     duration: details.duration,
     title: details.title,
@@ -150,6 +172,7 @@ export async function renderWatch(view, params, signal) {
     artwork: thumbnail,
     next,
     onNext: () => next && navigate(`/watch?v=${next.id}`),
+    onPrevious: previousVideo && previousVideo !== id ? () => navigate(`/watch?v=${previousVideo}`) : null,
     onProgress: (position) => {
       reported = true;
       app.recordWatch(card, position).catch(() => {});
@@ -279,7 +302,7 @@ function actions(details, card, currentTime, signal) {
   download.addEventListener('click', async () => {
     download.disabled = true;
     try {
-      await save(id);
+      await save(id, card);
       toast('Downloading… It will be in your Sediment library.');
     } catch (error) {
       toast(error instanceof ApiError ? error.message : 'Could not download');

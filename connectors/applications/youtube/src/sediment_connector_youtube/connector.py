@@ -16,7 +16,7 @@ Image URLs in answers point to `api/images`; stream URLs never leave the app.
 | `GET /api/videos/{id}/streams/{itag}` | one audio or video stream (range requests) |
 | `GET /api/videos/{id}/captions/{track}` | one caption track (WebVTT) |
 | `GET /api/videos/{id}/thumbnail` | thumbnail |
-| `POST /api/videos/{id}/save` | save a video for offline viewing (background job) |
+| `POST /api/videos/{id}/save` | download a video (background job), with its `{card}` |
 | `GET /api/jobs` | save jobs and their progress |
 | `GET /api/comments?continuation=` | a page of comments or replies |
 | `GET /api/channels/{id}?continuation=` | channel page and its videos |
@@ -87,9 +87,15 @@ from sediment_connector_youtube.ids import (
     watch_url,
 )
 from sediment_connector_youtube.jobs import SaveQueue
-from sediment_connector_youtube.library import Library
+from sediment_connector_youtube.library import Library, clean_card
 from sediment_connector_youtube.metadata import public_metadata, published_at
-from sediment_connector_youtube.upstream import Fetcher, ImageCache, proxy, urllib_fetch
+from sediment_connector_youtube.upstream import (
+    Fetcher,
+    ImageCache,
+    PooledFetcher,
+    fetch_media,
+    proxy,
+)
 from sediment_connector_youtube.web import YouTubeError, YouTubeWeb
 
 type JSON = dict[str, JSONValue]
@@ -103,6 +109,8 @@ SUGGESTIONS_URL: Final = "https://suggestqueries-clients6.youtube.com/complete/s
 WATCH_CACHE_SECONDS: Final = 600.0
 """How long the parsed watch page of a video is reused."""
 MUXED_ITAG: Final = "18"
+RESOLVE_ATTEMPTS: Final = 3
+"""Resolutions tried while YouTube refuses the stream URLs it gave."""
 """The 360p stream with audio and video together, played without MediaSource."""
 
 _CHANNEL_ID_RE: Final = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
@@ -118,6 +126,23 @@ _MIME_TYPES: Final = {
     ".webp": "image/webp",
     ".png": "image/png",
 }
+
+
+_KNOWN_ERRORS: Final = (
+    ("confirm your age", "This video is age-restricted: YouTube only plays it signed in."),
+    ("not a bot", "YouTube asks to confirm this is not a bot. Try again in a few minutes."),
+    ("Private video", "This video is private."),
+    ("Video unavailable", "This video is unavailable."),
+)
+
+
+def friendly_error(message: str) -> str:
+    """yt-dlp's error, as the user should read it: without its advice about cookies."""
+    for marker, text in _KNOWN_ERRORS:
+        if marker in message:
+            return text
+    message = re.sub(r"^(ERROR: )?\[[^\]]+\] [^:]+: ", "", message)
+    return message.split(" Use --cookies", 1)[0].strip()
 
 
 def image_url(url: str) -> str:
@@ -136,12 +161,15 @@ class YouTubeConnector(ApplicationConnector):
     def __init__(
         self,
         youtube_dl: YoutubeDLFactory = real_youtube_dl,
-        fetch: Fetcher = urllib_fetch,
+        fetch: Fetcher | None = None,
         *,
         ffmpeg: bool | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._youtube_dl = youtube_dl
+        fetch = fetch or PooledFetcher()
         self._fetch = fetch
+        self._sleep = sleep
         self._ffmpeg = shutil.which("ffmpeg") is not None if ffmpeg is None else ffmpeg
         self._web = YouTubeWeb(fetch)
         self._images = ImageCache(fetch)
@@ -151,6 +179,7 @@ class YouTubeConnector(ApplicationConnector):
         self._lock = threading.Lock()
         self._queue: SaveQueue | None = None
         self._library: Library | None = None
+        self._cache_dir: Path | None = None
         self._router = Router()
         routes: list[tuple[str, str, Callable[[Request, dict[str, str]], Response]]] = [
             ("GET", "/api/health", self._health),
@@ -208,10 +237,11 @@ class YouTubeConnector(ApplicationConnector):
                 )
             if self._library is None:
                 self._library = Library(context.data_dir)
+                self._cache_dir = context.data_dir / "cache" / "yt-dlp"
         try:
             return self._router.dispatch(request)
         except yt_dlp.utils.DownloadError as error:
-            return Response.error(502, str(error).removeprefix("ERROR: "))
+            return Response.error(502, friendly_error(str(error)))
         except YouTubeError as error:
             return Response.error(502, str(error))
         except OSError:
@@ -341,12 +371,16 @@ class YouTubeConnector(ApplicationConnector):
             else:
                 raise LookupError(f"no stream {itag} for {video}")
         stream = media.formats[itag].stream
-        response = proxy(self._fetch, stream.url, stream.headers, request.headers.get("range"))
+        response = proxy(
+            self._fetch, stream.url, stream.headers, request.headers.get("range"), self._sleep
+        )
         if response.status == 502:
             # The URL may have expired early: resolve again once.
             self._media.pop(video)
             stream = self._resolved(video).formats[itag].stream
-            response = proxy(self._fetch, stream.url, stream.headers, request.headers.get("range"))
+            response = proxy(
+                self._fetch, stream.url, stream.headers, request.headers.get("range"), self._sleep
+            )
         return response
 
     def _caption(self, _request: Request, params: dict[str, str]) -> Response:
@@ -363,22 +397,60 @@ class YouTubeConnector(ApplicationConnector):
         return response
 
     def _resolved(self, video: str) -> Media:
-        media = self._media.get(video, lambda key: resolve_media(self._youtube_dl, key))
+        def compute(key: str) -> Media:
+            # YouTube sometimes hands out stream URLs it then refuses (403)
+            # for a while: check one before giving them to the player, and
+            # resolve again if it is refused.
+            for attempt in range(1, RESOLVE_ATTEMPTS + 1):
+                media = resolve_media(self._youtube_dl, key, cache_dir=self._cache_dir)
+                if attempt == RESOLVE_ATTEMPTS or self._accepted(media):
+                    return media
+                log.info("streams of %s refused, resolving again", key)
+            raise AssertionError("unreachable")
+
+        media = self._media.get(video, compute)
         if media.expires_at <= time.time():
             self._media.pop(video)
-            media = self._media.get(video, lambda key: resolve_media(self._youtube_dl, key))
+            media = self._media.get(video, compute)
         return media
+
+    def _accepted(self, media: Media) -> bool:
+        """Whether YouTube serves the first byte of one of `media`'s streams."""
+        format_ = next(
+            (f for f in media.formats.values() if f.kind == "audio"),
+            next(iter(media.formats.values())),
+        )
+        try:
+            response = fetch_media(
+                self._fetch,
+                format_.stream.url,
+                {**format_.stream.headers, "Range": "bytes=0-0"},
+                self._sleep,
+            )
+        except OSError:
+            return True  # The network is down: nothing a new resolution would fix.
+        try:
+            response.read()
+        finally:
+            response.close()
+        return response.status in (200, 206)
 
     # -- Saving ----------------------------------------------------------------------
 
-    def _save(self, _request: Request, params: dict[str, str]) -> Response:
+    def _save(self, request: Request, params: dict[str, str]) -> Response:
         video = _video(params)
+        # The UI may send the video's card, to show the download nicely.
+        body = request.json() if request.body else None
+        card = body.get("card") if isinstance(body, dict) else None
+        cleaned = clean_card(card) if isinstance(card, dict) and card.get("id") == video else None
         assert self._queue is not None  # created by handle()
-        return Response.json(self._queue.submit(video).to_json(), status=202)
+        response = self._json(self._queue.submit(video, cleaned).to_json())
+        response.status = 202
+        return response
 
     def _jobs(self, _request: Request, _params: dict[str, str]) -> Response:
         assert self._queue is not None  # created by handle()
-        return Response.json({"jobs": self._queue.snapshot()})
+        return self._json({"jobs": list(self._queue.snapshot())})
 
     # -- The user's library ------------------------------------------------------------
 
@@ -513,7 +585,7 @@ class YouTubeConnector(ApplicationConnector):
     def _save_video(self, video: str, archive: Archive, progress: Callable[[float], None]) -> None:
         canonical = watch_url(video)
         with tempfile.TemporaryDirectory(prefix="sediment-youtube-") as tmp:
-            params = download_params(Path(tmp), ffmpeg=self._ffmpeg)
+            params = download_params(Path(tmp), ffmpeg=self._ffmpeg, cache_dir=self._cache_dir)
             params["progress_hooks"] = [_progress_hook(progress)]
             with self._youtube_dl(params) as downloader:
                 info = downloader.extract_info(canonical, download=True)

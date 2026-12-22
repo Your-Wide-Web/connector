@@ -2,7 +2,7 @@
 id = "youtube"
 name = "YouTube"
 kind = "application"
-version = "0.2.0"
+version = "0.3.0"
 summary = "Search and watch YouTube privately, and save videos to watch them offline."
 description = "README.md"
 authors = ["Sediment contributors"]

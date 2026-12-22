@@ -19,7 +19,8 @@ export function avatar(channel, size = 36) {
       alt: '',
       width: size,
       height: size,
-      loading: 'lazy',
+      // Small: load them first, before the thumbnails, so cards never look empty.
+      fetchpriority: 'high',
       style: `--size:${size}px`,
     });
   }
@@ -88,7 +89,7 @@ function cardMenu(video, extra = []) {
       icon: store.savedVideo(video.id) ? 'downloaded' : 'download',
       label: store.savedVideo(video.id) ? 'Downloaded' : 'Download',
       disabled: Boolean(store.savedVideo(video.id) || store.job(video.id)),
-      action: () => save(video.id).then(() => toast('Downloading…')),
+      action: () => save(video.id, video).then(() => toast('Downloading…')),
     },
     {
       icon: 'link',
@@ -323,3 +324,77 @@ export function skeletonGrid(count = 12) {
     ),
   );
 }
+
+// -- Prefetching -------------------------------------------------------------------------
+
+/** How long the pointer rests on a video before its page is prepared. */
+const PREFETCH_DETAILS_MS = 150;
+/**
+ * How long before its streams are resolved too: slower, costlier for the box,
+ * and YouTube grows suspicious of many resolutions at once.
+ */
+const PREFETCH_MEDIA_MS = 700;
+const prefetched = new Set();
+/** Work that must not compete with prefetching (a video being opened). */
+let busy = 0;
+let mediaPrefetching = false;
+
+/** Pause prefetching until `promise` settles. */
+export function pausePrefetch(promise) {
+  busy += 1;
+  promise.finally(() => {
+    busy -= 1;
+  });
+}
+
+/**
+ * Like YouTube, prepare a video while the pointer rests on it: the app
+ * caches the answers, so the watch page opens and plays sooner.
+ */
+function prefetchOnHover() {
+  let timers = [];
+  document.addEventListener('pointerover', (event) => {
+    const card = event.target.closest?.('[data-video]');
+    if (!card || card.contains(event.relatedTarget)) {
+      return;
+    }
+    const id = card.dataset.video;
+    timers.forEach(clearTimeout);
+    timers = [];
+    if (store.savedVideo(id)) {
+      return;
+    }
+    const warm = (key, url, delay, media = false) => {
+      if (!prefetched.has(key)) {
+        timers.push(
+          setTimeout(() => {
+            // One stream resolution at a time, and never while a video opens.
+            if (busy > 0 || (media && mediaPrefetching)) {
+              return;
+            }
+            prefetched.add(key);
+            mediaPrefetching ||= media;
+            fetch(url)
+              .catch(() => prefetched.delete(key))
+              .finally(() => {
+                if (media) {
+                  mediaPrefetching = false;
+                }
+              });
+          }, delay),
+        );
+      }
+    };
+    warm(`v:${id}`, `api/videos/${id}`, PREFETCH_DETAILS_MS);
+    warm(`m:${id}`, `api/videos/${id}/media`, PREFETCH_MEDIA_MS, true);
+  });
+  document.addEventListener('pointerout', (event) => {
+    const card = event.target.closest?.('[data-video]');
+    if (card && !card.contains(event.relatedTarget)) {
+      timers.forEach(clearTimeout);
+      timers = [];
+    }
+  });
+}
+
+prefetchOnHover();

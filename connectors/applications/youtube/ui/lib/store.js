@@ -64,9 +64,12 @@ export async function refreshSubscriptions() {
   }
 }
 
-/** Start saving a video for offline viewing, and follow the job until it is in the library. */
-export async function save(id) {
-  await app.save(id);
+/**
+ * Start saving a video for offline viewing (with its card, for the Downloads
+ * page), and follow the job until it is in the library.
+ */
+export async function save(id, video = null) {
+  await app.save(id, video);
   await pollJobs();
 }
 

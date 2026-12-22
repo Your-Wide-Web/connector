@@ -1,7 +1,7 @@
 [project]
 name = "sediment-connector-youtube"
 # Must equal `version` in manifest.toml (checked by `just validate`).
-version = "0.2.0"
+version = "0.3.0"
 description = "Sediment application connector for YouTube."
 requires-python = ">=3.13"
 dependencies = [

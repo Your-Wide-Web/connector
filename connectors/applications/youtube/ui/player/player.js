@@ -101,8 +101,9 @@ function languageName(code) {
 /**
  * A player for video `id`.
  * Options: `saved` (a downloaded video: play its file), `startAt` (seconds),
- * `title`, `channel`, `artwork`, `next` (the card played next), `onNext`,
- * `onProgress(seconds)`, `onTheater(on)`.
+ * `media` (a promise of the streams, requested early), `poster`, `title`,
+ * `channel`, `artwork`, `next` (the card played next), `onNext`,
+ * `onPrevious`, `onProgress(seconds)`, `onTheater(on)`.
  */
 export function createPlayer(options) {
   const { id, saved } = options;
@@ -111,6 +112,8 @@ export function createPlayer(options) {
     playsinline: true,
     preload: 'auto',
     'data-source': saved ? 'saved' : 'live',
+    // The thumbnail shows while the streams load, like on YouTube.
+    poster: options.poster,
   });
   video.volume = settings.volume;
   video.muted = settings.muted;
@@ -134,7 +137,9 @@ export function createPlayer(options) {
     h('button', { type: 'button', class: `player-button ${className}`, 'aria-label': label, title: label, onclick }, icon(name));
 
   const playButton = button('play', 'Play (k)', () => togglePlay());
-  const nextButton = options.next ? button('next', 'Next (SHIFT+n)', () => options.onNext?.(), 'next-button') : null;
+  const previousButton = button('previous', 'Previous (SHIFT+p)', () => previous(), 'previous-button');
+  const nextButton = button('next', 'Next (SHIFT+n)', () => options.onNext?.(), 'next-button');
+  nextButton.disabled = !options.next;
   const muteButton = button('volume', 'Mute (m)', () => toggleMute());
   const volumeSlider = h('input', {
     class: 'volume-slider',
@@ -145,13 +150,6 @@ export function createPlayer(options) {
     'aria-label': 'Volume',
   });
   const time = h('div', { class: 'player-time' }, h('span', { class: 'current' }, '0:00'), h('span', { class: 'separator' }, ' / '), h('span', { class: 'total' }, formatTime(options.duration) ?? '0:00'));
-  const autoplaySwitch = h('button', {
-    type: 'button',
-    class: 'player-button autoplay-toggle',
-    role: 'switch',
-    'aria-label': 'Autoplay',
-    title: 'Autoplay is on',
-  }, h('span', { class: 'autoplay-track' }, h('span', { class: 'autoplay-knob' }, icon('play'))));
   const captionsButton = button('captions', 'Subtitles/closed captions (c)', () => toggleCaptions(), 'captions-button');
   const settingsButton = button('settings', 'Settings', () => toggleMenu(), 'settings-button');
   const theaterButton = button(settings.theater ? 'theaterExit' : 'theater', 'Theater mode (t)', () => toggleTheater(), 'theater-button');
@@ -178,15 +176,14 @@ export function createPlayer(options) {
         h(
           'div',
           { class: 'controls-left' },
-          playButton,
-          nextButton,
-          h('div', { class: 'volume' }, muteButton, h('div', { class: 'volume-panel' }, volumeSlider)),
-          time,
+          h('div', { class: 'control-pill round' }, playButton),
+          h('div', { class: 'control-pill' }, previousButton, nextButton),
+          h('div', { class: 'control-pill volume' }, muteButton, h('div', { class: 'volume-panel' }, volumeSlider)),
+          h('div', { class: 'control-pill time-pill' }, time),
         ),
         h(
           'div',
-          { class: 'controls-right' },
-          options.next && autoplaySwitch,
+          { class: 'controls-right control-pill' },
           captionsButton,
           settingsButton,
           theaterButton,
@@ -213,6 +210,7 @@ export function createPlayer(options) {
   let autoTimer = null;
   let countdown = null;
   let scrubbing = false;
+  let closedByClick = false;
 
   // -- Sources ----------------------------------------------------------------------------
 
@@ -224,8 +222,11 @@ export function createPlayer(options) {
     }
     spinner.hidden = false;
     try {
-      media = await app.media(id);
+      // Requested by the page as soon as it opened, in parallel with the details.
+      media = await (options.media ?? app.media(id));
+      options.media = null;
     } catch (error) {
+      options.media = null;
       if (!destroyed) {
         fail(error.message ?? 'This video is unavailable.');
       }
@@ -456,19 +457,36 @@ export function createPlayer(options) {
   function setAutoplay(on) {
     settings.autoplay = on;
     saveSettings();
-    autoplaySwitch.setAttribute('aria-checked', String(on));
-    autoplaySwitch.title = on ? 'Autoplay is on' : 'Autoplay is off';
-    autoplaySwitch.querySelector('.autoplay-knob').replaceChildren(icon(on ? 'play' : 'pause'));
   }
-  autoplaySwitch.addEventListener('click', () => setAutoplay(!settings.autoplay));
-  setAutoplay(settings.autoplay);
+
+  /** Back to the start, or to the previous video when already near the start. */
+  function previous() {
+    if (video.currentTime > 3 || !options.onPrevious) {
+      video.currentTime = 0;
+    } else {
+      options.onPrevious();
+    }
+  }
 
   // -- Settings menu ---------------------------------------------------------------------------------
 
+  function closeMenu() {
+    menu.hidden = true;
+    settingsButton.classList.remove('open');
+  }
+
+  // Like every popup, the settings close when clicking anywhere else.
+  function onOutsideClick(event) {
+    if (!menu.hidden && !menu.contains(event.target) && !settingsButton.contains(event.target)) {
+      closeMenu();
+      closedByClick = event.target === video;
+    }
+  }
+  document.addEventListener('pointerdown', onOutsideClick, true);
+
   function toggleMenu(page = 'main') {
     if (!menu.hidden && page === 'main') {
-      menu.hidden = true;
-      settingsButton.classList.remove('open');
+      closeMenu();
       return;
     }
     renderMenu(page);
@@ -493,8 +511,7 @@ export function createPlayer(options) {
             'aria-checked': String(Boolean(choice.selected)),
             onclick: () => {
               choice.action();
-              menu.hidden = true;
-              settingsButton.classList.remove('open');
+              closeMenu();
             },
           },
           h('span', { class: 'check' }, choice.selected && icon('check')),
@@ -522,6 +539,23 @@ export function createPlayer(options) {
         menu,
         captionTracks.length > 0 && menuRow('subtitles', 'Subtitles/CC', captionTrack ? captionTrack.caption.label : 'Off', () => renderMenu('captions')),
         audios.length > 1 && menuRow('audioTrack', 'Audio track', audio?.language ? languageName(audio.language) : 'Default', () => renderMenu('audio')),
+        options.next &&
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'menu-row',
+              role: 'menuitemcheckbox',
+              'aria-checked': String(settings.autoplay),
+              onclick: () => {
+                setAutoplay(!settings.autoplay);
+                renderMenu('main');
+              },
+            },
+            icon('playCircleOutline'),
+            h('span', { class: 'menu-label' }, 'Autoplay'),
+            h('span', { class: `menu-switch${settings.autoplay ? ' on' : ''}` }),
+          ),
         menuRow('speed', 'Playback speed', speed, () => renderMenu('speed')),
         menuRow('quality', 'Quality', currentQualityLabel(), () => renderMenu('quality')),
       );
@@ -632,9 +666,9 @@ export function createPlayer(options) {
   });
 
   video.addEventListener('click', () => {
-    if (!menu.hidden) {
-      menu.hidden = true;
-      settingsButton.classList.remove('open');
+    // A click that only closed the settings does not also pause.
+    if (closedByClick) {
+      closedByClick = false;
       return;
     }
     togglePlay();
@@ -778,6 +812,7 @@ export function createPlayer(options) {
       t: () => toggleTheater(),
       c: () => toggleCaptions(),
       N: () => options.onNext?.(),
+      P: () => previous(),
       '>': () => { video.playbackRate = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(video.playbackRate) + 1)] ?? 1; },
       '<': () => { video.playbackRate = SPEEDS[Math.max(0, SPEEDS.indexOf(video.playbackRate) - 1)] ?? 1; },
       Home: () => { video.currentTime = 0; },
@@ -829,6 +864,7 @@ export function createPlayer(options) {
       cancelCountdown();
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('fullscreenchange', onFullscreen);
+      document.removeEventListener('pointerdown', onOutsideClick, true);
       video.pause();
       video.removeAttribute('src');
       video.load();

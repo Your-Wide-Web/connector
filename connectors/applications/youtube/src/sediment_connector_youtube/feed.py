@@ -51,25 +51,27 @@ class Feed:
     def __init__(self, web: YouTubeWeb, related: Callable[[str], list[JSON]]) -> None:
         self._web = web
         self._related = related
-        self._uploads: TtlCache[str, list[JSON]] = TtlCache(CACHE_SECONDS, 256)
+        self._uploads: TtlCache[str, tuple[JSONValue, list[JSON]]] = TtlCache(CACHE_SECONDS, 256)
 
     def uploads(self, channel: JSON) -> list[JSON]:
         """The latest uploads of a subscribed channel (`{id, name, avatar}`)."""
         channel_id = str(channel["id"])
 
-        def compute(key: str) -> list[JSON]:
-            videos = pages.channel(self._web.page(f"/channel/{key}/videos").initial_data)["videos"]
-            return (
+        def compute(key: str) -> tuple[JSONValue, list[JSON]]:
+            page = pages.channel(self._web.page(f"/channel/{key}/videos").initial_data)
+            videos = page["videos"]
+            return page.get("avatar"), (
                 [video for video in videos if isinstance(video, dict)]
                 if isinstance(videos, list)
                 else []
             )
 
-        found = self._uploads.get(channel_id, compute)
+        avatar, found = self._uploads.get(channel_id, compute)
         owner: JSON = {
             "id": channel_id,
             "name": channel.get("name"),
-            "avatar": channel.get("avatar"),
+            # Subscriptions made without an avatar get the channel page's.
+            "avatar": channel.get("avatar") or avatar,
         }
         return [{**video, "channel": owner} for video in found[:UPLOADS_PER_CHANNEL]]
 

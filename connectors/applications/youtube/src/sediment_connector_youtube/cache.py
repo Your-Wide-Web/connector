@@ -14,18 +14,38 @@ class TtlCache[K, V]:
         self._capacity = capacity
         self._items: OrderedDict[K, tuple[float, V]] = OrderedDict()
         self._lock = threading.Lock()
+        self._computing: dict[K, threading.Lock] = {}
 
-    def get(self, key: K, compute: Callable[[K], V]) -> V:
-        """The cached value of `key`, computed now if missing or too old."""
-        now = time.monotonic()
+    def _fresh(self, key: K) -> tuple[bool, V | None]:
         with self._lock:
             cached = self._items.get(key)
-            if cached is not None and now - cached[0] < self._seconds:
+            if cached is not None and time.monotonic() - cached[0] < self._seconds:
                 self._items.move_to_end(key)
-                return cached[1]
-        value = compute(key)
-        self.put(key, value)
-        return value
+                return True, cached[1]
+        return False, None
+
+    def get(self, key: K, compute: Callable[[K], V]) -> V:
+        """The cached value of `key`, computed now if missing or too old.
+
+        Concurrent callers asking for the same key wait for one computation
+        (a prefetch and the request it anticipates share the work).
+        """
+        found, value = self._fresh(key)
+        if found:
+            return value  # type: ignore[return-value]
+        with self._lock:
+            key_lock = self._computing.setdefault(key, threading.Lock())
+        with key_lock:
+            found, value = self._fresh(key)
+            if found:
+                return value  # type: ignore[return-value]
+            try:
+                computed = compute(key)
+            finally:
+                with self._lock:
+                    self._computing.pop(key, None)
+            self.put(key, computed)
+            return computed
 
     def put(self, key: K, value: V) -> None:
         """Store `value` for `key`."""
