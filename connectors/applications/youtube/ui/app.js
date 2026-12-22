@@ -173,12 +173,14 @@ async function renderWatch(id) {
     src: saved ? saved.videoUrl : app.streamUrl(id),
     'data-source': saved ? 'saved' : 'live',
   });
+  const playError = playbackError(player);
   show(
     view,
     h(
       'article',
       { class: 'watch' },
       player,
+      playError,
       h(
         'div',
         { class: 'watch-head' },
@@ -269,4 +271,26 @@ function pollJobs(onJobs) {
     }
   };
   tick();
+}
+
+/**
+ * The message shown when `player` cannot play its source (upstream refused
+ * the stream, the app was restarting…), with a button to try again.
+ */
+function playbackError(player) {
+  const retry = h('button', { type: 'button' }, 'Retry');
+  const notice = h(
+    'p',
+    { class: 'play-error', role: 'alert', hidden: true },
+    'This video could not be played. ',
+    retry,
+  );
+  player.addEventListener('error', () => {
+    notice.hidden = false;
+  });
+  retry.addEventListener('click', () => {
+    notice.hidden = true;
+    player.load();
+  });
+  return notice;
 }

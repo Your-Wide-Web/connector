@@ -224,3 +224,14 @@ progress {
   width: 8rem;
   vertical-align: middle;
 }
+
+.play-error {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0;
+}
+
+.play-error[hidden] {
+  display: none;
+}
