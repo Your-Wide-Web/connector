@@ -101,7 +101,7 @@ function buildMasthead() {
         { type: 'button', class: 'icon-button', id: 'guide-button', 'aria-label': 'Guide', title: 'Guide', onclick: toggleGuide },
         icon('menu'),
       ),
-      h('a', { class: 'logo', href: '#/', title: 'YouTube Home' }, logo(), h('span', { class: 'logo-text' }, 'YouTube')),
+      h('a', { class: 'logo', href: '#/', title: 'YouTube Home', 'aria-label': 'YouTube Home' }, logo(), h('span', { class: 'logo-text' }, 'YouTube')),
     ),
     h('div', { class: 'masthead-center' }, closeSearch, form),
     h('div', { class: 'masthead-end' }, openSearch, settings),

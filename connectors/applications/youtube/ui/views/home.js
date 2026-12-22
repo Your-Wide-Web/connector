@@ -18,7 +18,18 @@ export async function renderHome(view, params, signal) {
     if (error.name === 'AbortError') {
       return;
     }
-    show(view, emptyState('notInterested', 'Something went wrong', error instanceof ApiError ? error.message : null));
+    const unreachable = !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+    show(
+      view,
+      unreachable
+        ? emptyState(
+            'download',
+            'YouTube can’t be reached right now',
+            'Your downloads still play without the internet.',
+            h('a', { class: 'pill-button', href: '#/feed/downloads' }, 'Go to Downloads'),
+          )
+        : emptyState('notInterested', 'Something went wrong', error.message),
+    );
     return;
   }
   if (feed.empty) {
